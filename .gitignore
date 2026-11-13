@@ -1,0 +1,21 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Secrets: your API keys live here, never commit it (.env.example is the template)
+.env
+.env.*
+!.env.example
+
+# Your personal data: memory database, voice profile recordings, prefs, logs
+data/
+*.log
+*.db
+
+# Local editor / tool settings
+.claude/settings.local.json
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

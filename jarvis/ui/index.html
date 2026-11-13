@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en" data-state="idle">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>J.A.R.V.I.S.</title>
+  <meta name="theme-color" content="#000000" />
+  <meta name="jarvis-token" content="__JARVIS_TOKEN__" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; img-src 'self' data:; media-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,500;14..32,600;14..32,700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="/ui/logo.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/ui/icons/icon-32.png" />
+  <link rel="apple-touch-icon" href="/ui/icons/icon-192.png" />
+  <link rel="stylesheet" href="/ui/style.css?v=11" />
+</head>
+<body>
+  <!-- ============================================================ top bar -->
+  <header class="top">
+    <div class="brand"><img class="brand__logo" src="/ui/logo.svg" alt="" width="26" height="26" /><span>JARVIS</span></div>
+
+    <div class="island" id="island" aria-live="polite">
+      <span class="island__dot"></span>
+      <span class="island__wave"><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="island__spin"></span>
+      <span class="island__text" id="island-text">Ready</span>
+      <span class="island__meta" id="island-meta"></span>
+    </div>
+
+    <div class="top__right">
+      <div class="seg" id="mode-seg" role="tablist" aria-label="Routing">
+        <button data-mode="auto" title="Local for chat, cloud for multi-step work">Auto</button>
+        <button data-mode="local" title="Nothing leaves this PC">Private</button>
+        <button data-mode="cloud" title="Always use the cloud brain">Cloud</button>
+        <span class="seg__thumb"></span>
+      </div>
+      <span class="clock" id="clock">--:--</span>
+    </div>
+  </header>
+
+  <!-- ============================================================ side buttons -->
+  <button class="edge edge--left" id="btn-convo" aria-label="Conversation (Ctrl+[)" aria-expanded="false">
+    <svg viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4h0A1.5 1.5 0 0 1 4 14.5z"/></svg>
+    <span class="edge__label">Conversation</span>
+    <span class="edge__badge hidden" id="convo-badge">0</span>
+  </button>
+  <button class="edge edge--right" id="btn-work" aria-label="Workspace (Ctrl+])" aria-expanded="false">
+    <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>
+    <span class="edge__label">Workspace</span>
+  </button>
+
+  <!-- ============================================================ centre stage -->
+  <main class="stage">
+    <div class="halo"></div>
+    <div class="orb" id="orb" role="button" tabindex="0" aria-label="Talk to JARVIS">
+      <canvas id="orb-canvas"></canvas>
+      <div class="orb__fallback"></div>
+    </div>
+
+    <div class="stage__text">
+      <div class="state" id="state-label">Standby</div>
+      <h1 class="headline" id="headline">Good evening.</h1>
+      <div class="answer hidden" id="answer"></div>
+      <p class="caption" id="caption">Say “Hey JARVIS”, or press Ctrl+Alt+J from any app.</p>
+    </div>
+
+    <!-- approval: an iOS-style alert, where you're already looking -->
+    <div class="sheet hidden" id="sheet" role="alertdialog" aria-labelledby="sheet-title">
+      <div class="sheet__icon">!</div>
+      <h2 id="sheet-title">Allow <span id="sheet-tool"></span>?</h2>
+      <p class="sheet__reason" id="sheet-reason"></p>
+      <pre id="sheet-args"></pre>
+      <div class="sheet__actions">
+        <button class="btn btn--ghost" id="sheet-deny">Don't Allow <kbd>N</kbd></button>
+        <button class="btn btn--solid" id="sheet-allow">Allow <kbd>Y</kbd></button>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============================================================ composer -->
+  <div class="dock">
+    <div class="chips" id="chips"></div>
+    <form class="composer" id="composer" autocomplete="off">
+      <button type="button" class="icon-btn" id="mic" aria-label="Talk">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </button>
+      <textarea id="input" rows="1" placeholder="Ask JARVIS anything…"></textarea>
+      <button type="submit" class="icon-btn send" id="send" aria-label="Send">
+        <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+      </button>
+      <button type="button" class="icon-btn stop hidden" id="stop" aria-label="Stop">
+        <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2.5"/></svg>
+      </button>
+    </form>
+    <div class="hint"><kbd>⌃</kbd><kbd>K</kbd> Commands · <kbd>⌃</kbd><kbd>⌥</kbd><kbd>J</kbd> Talk anywhere · <kbd>Esc</kbd> Stop</div>
+  </div>
+
+  <!-- ============================================================ conversation drawer (left) -->
+  <aside class="drawer drawer--left" id="drawer-convo" aria-label="Conversation">
+    <header class="drawer__head">
+      <h2>Conversation</h2>
+      <button class="icon-btn" data-close="drawer-convo" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </header>
+    <div class="drawer__body" id="convo-scroll"><div class="messages" id="messages"></div></div>
+  </aside>
+
+  <!-- ============================================================ workspace drawer (right) -->
+  <aside class="drawer drawer--right" id="drawer-work" aria-label="Workspace">
+    <header class="drawer__head">
+      <h2>Workspace</h2>
+      <button class="icon-btn" data-close="drawer-work" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </header>
+    <nav class="tabs" id="tabs">
+      <button data-tab="activity" class="is-active">Activity</button>
+      <button data-tab="tasks">Tasks</button>
+      <button data-tab="memory">Memory</button>
+      <button data-tab="system">System</button>
+      <span class="tabs__thumb"></span>
+    </nav>
+    <div class="drawer__body">
+      <section class="pane" id="pane-activity"><ol class="log" id="log"></ol></section>
+      <section class="pane hidden" id="pane-tasks">
+        <h3 class="group">Open tasks</h3><ul class="list" id="task-list"></ul>
+        <h3 class="group">Reminders</h3><ul class="list" id="reminder-list"></ul>
+      </section>
+      <section class="pane hidden" id="pane-memory">
+        <h3 class="group">What JARVIS remembers</h3><ul class="list" id="fact-list"></ul>
+        <p class="footnote" id="memory-where"></p>
+      </section>
+      <section class="pane hidden" id="pane-system">
+        <h3 class="group">Status</h3>
+        <ul class="list list--plain">
+          <li class="row"><span>Local model</span><b class="status" id="st-local"><i></i><span>—</span></b></li>
+          <li class="row"><span>Cloud model</span><b class="status" id="st-cloud"><i></i><span>—</span></b></li>
+          <li class="row" title="Peak = how strongly the last 10 seconds sounded like “Hey JARVIS” (the trigger point is set by Wake sensitivity)"><span>Wake word</span><b class="status" id="st-wake"><i></i><span>—</span></b></li>
+          <li class="row"><span>Connection</span><b class="status" id="st-link"><i></i><span>Secure local link</span></b></li>
+        </ul>
+        <h3 class="group">Presence</h3>
+        <ul class="list list--plain">
+          <li class="row"><span>Spoken replies</span><label class="switch"><input type="checkbox" id="voice-toggle" checked /><span></span></label></li>
+          <li class="row"><span>Listen for “Hey JARVIS”</span><label class="switch"><input type="checkbox" id="wake-toggle" /><span></span></label></li>
+          <li class="row"><span>Launch at login</span><label class="switch"><input type="checkbox" id="autostart-toggle" /><span></span></label></li>
+          <li class="row row--stack">
+            <span class="row__head"><span>Wake sensitivity</span><b id="sens-value">—</b></span>
+            <input type="range" class="slider" id="sens" min="0" max="100" step="1" aria-label="Wake word sensitivity" />
+            <small class="row__note">Higher wakes more easily. Look-alikes like “Hey Travis” are filtered out either way.</small>
+          </li>
+          <li class="row"><span>Your voice<small id="voice-profile">Not set up</small></span><button class="pill-btn" id="enroll-open">Teach JARVIS</button></li>
+        </ul>
+        <h3 class="group">This PC</h3>
+        <div class="spark"><span>CPU</span><canvas id="sp-cpu"></canvas><b id="t-cpu">0%</b></div>
+        <div class="spark"><span>Memory</span><canvas id="sp-ram"></canvas><b id="t-ram">0%</b></div>
+        <h3 class="group">Capabilities</h3>
+        <div id="tool-list"></div>
+      </section>
+    </div>
+  </aside>
+  <div class="scrim hidden" id="scrim"></div>
+
+  <!-- ============================================================ voice enrollment -->
+  <div class="modal hidden" id="enroll" role="dialog" aria-modal="true" aria-labelledby="enroll-title">
+    <div class="modal__card">
+      <div class="enroll__steps"><i></i><i></i><i></i><i></i></div>
+      <h2 id="enroll-title">Teach JARVIS your voice</h2>
+      <p class="enroll__lead" id="enroll-lead"></p>
+      <div class="enroll__phrase" id="enroll-phrase"></div>
+      <div class="enroll__takes" id="enroll-takes"></div>
+      <p class="enroll__status" id="enroll-status"></p>
+      <div class="enroll__actions">
+        <button class="btn btn--ghost" id="enroll-cancel">Cancel</button>
+        <button class="btn btn--solid" id="enroll-go">Start</button>
+      </div>
+      <button class="enroll__reset hidden" id="enroll-reset">Remove my voice profile</button>
+    </div>
+  </div>
+
+  <!-- ============================================================ command palette -->
+  <div class="palette hidden" id="palette" role="dialog" aria-modal="true" aria-label="Commands">
+    <div class="palette__card">
+      <div class="palette__search">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>
+        <input id="palette-input" placeholder="Search commands, or ask JARVIS…" autocomplete="off" />
+        <kbd>Esc</kbd>
+      </div>
+      <ul class="palette__list" id="palette-list" role="listbox"></ul>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status"></div>
+  <audio id="player"></audio>
+
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+  <script type="module" src="/ui/orb.js?v=11"></script>
+  <script src="/ui/app.js?v=11"></script>
+</body>
+</html>

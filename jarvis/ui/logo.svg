@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="JARVIS">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2a2e"/>
+      <stop offset="1" stop-color="#050506"/>
+    </linearGradient>
+    <radialGradient id="sphere" cx="0.38" cy="0.32" r="0.75">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.22" stop-color="#e4e6ea"/>
+      <stop offset="0.58" stop-color="#8d9097"/>
+      <stop offset="0.9" stop-color="#2b2c30"/>
+      <stop offset="1" stop-color="#18181b"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="front"><rect x="-512" y="0" width="1024" height="512"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#tile)"/>
+  <rect x="1.5" y="1.5" width="1021" height="1021" rx="229" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="3"/>
+  <circle cx="512" cy="512" r="400" fill="url(#glow)"/>
+  <g transform="translate(512 512) rotate(-22)">
+    <ellipse rx="390" ry="112" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="13"/>
+  </g>
+  <circle cx="512" cy="512" r="250" fill="url(#sphere)"/>
+  <g transform="translate(512 512) rotate(-22)">
+    <ellipse rx="390" ry="112" fill="none" stroke="#fff" stroke-opacity=".9" stroke-width="13" clip-path="url(#front)"/>
+    <circle cx="300" cy="71.5" r="22" fill="#fff"/>
+  </g>
+</svg>
