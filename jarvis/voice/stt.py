@@ -14,6 +14,7 @@ import numpy as np
 from ..config import settings
 
 RATE = 16000
+STOP = threading.Event()  # set by the Stop button: ends a recording immediately
 _model = None
 _model_lock = threading.Lock()
 
@@ -72,6 +73,8 @@ def record_until_silence(max_seconds: float = 20, silence_seconds: float = 1.2, 
     if after_wake:
         noise_floor = 0.006
     for data, dur in _frames(max_seconds, after_wake):
+        if STOP.is_set():
+            return np.zeros(0, dtype=np.float32)
         frames.append(data)
         elapsed += dur
         rms = float(np.sqrt(np.mean(data**2)))

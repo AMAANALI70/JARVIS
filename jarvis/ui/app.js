@@ -95,6 +95,7 @@ function setState(s) {
   scramble($("#state-label"), STATE_LABEL[s] || s);
   window.JarvisOrb?.setState(s);
   $("#composer").classList.toggle("is-lit", s === "thinking" || s === "working" || s === "transcribing");
+  syncStop();
   if (s === "idle") island("ready", "Ready");
   else if (s === "thinking") island("work", "Thinking…");
   else if (s === "listening") island("listen", "Listening");
@@ -103,9 +104,14 @@ function setState(s) {
 }
 function setBusy(b) {
   busy = b;
-  $("#stop").classList.toggle("hidden", !b);
-  $("#send").classList.toggle("hidden", b);
   if (!b && $("#player").paused) setState("idle");
+  syncStop();
+}
+/** Stop is offered whenever JARVIS is doing anything: listening, transcribing, thinking, working or speaking. */
+function syncStop() {
+  const active = busy || document.documentElement.dataset.state !== "idle";
+  $("#stop").classList.toggle("hidden", !active);
+  $("#send").classList.toggle("hidden", active);
 }
 const caption = (t) => { $("#caption").textContent = t; };
 
@@ -171,8 +177,8 @@ function showReply(text, { greeting = false } = {}) {
   $("#answer").scrollTop = 0;
   if (hasGsap() && !reduceMotion) gsap.fromTo(["#headline", "#answer"], { y: 8, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: "power3.out", stagger: 0.06 });
   lightAll(speakTarget);
-  if (voiceOn) speakTarget = { words, timer: setTimeout(() => lightAll(speakTarget), 9000) };
-  else words.forEach((w) => w.classList.add("lit"));
+  if (voiceOn && !streamedTurn) speakTarget = { words, timer: setTimeout(() => lightAll(speakTarget), 9000) };
+  else { speakTarget = null; words.forEach((w) => w.classList.add("lit")); }
   if (!greeting) caption("");
 }
 function lightAll(target) {
@@ -449,7 +455,7 @@ function handle(m) {
     case "state": renderState(m); break;
     case "history": renderHistory(m.messages); break;
     case "enroll": enrollEvent(m); break;
-    case "user": if (m.spoken) { userMsg(m.text); clearReply(); caption(`“${m.text}”`); } setBusy(true); setState("thinking"); break;
+    case "user": streamedTurn = false; if (m.spoken) { userMsg(m.text); clearReply(); caption(`“${m.text}”`); } setBusy(true); setState("thinking"); break;
     case "brain": {
       const tr = currentTurn(), reflex = m.where === "reflex";
       tr.meta.querySelector(".route").innerHTML = reflex
@@ -468,7 +474,8 @@ function handle(m) {
     case "activity": log(m.kind === "error" ? "error" : m.kind === "wait" ? "wait" : "", esc(m.text)); break;
     case "final": finish(m.text, m.greeting); if (!m.greeting) setBusy(false); else showChips(); break;
     case "idle": setBusy(false); break;
-    case "audio": playAudio(m.mp3); break;
+    case "stopped": stopSpeaking(); settleStopped(); if (m.quiet) caption("Listening…"); break;
+    case "audio": playAudio(m.mp3, { stream: m.stream }); break;
     case "listening":
       $("#mic").classList.toggle("is-live", m.on);
       if (m.on) { stopSpeaking(); setState("listening"); caption(m.wake ? "Yes? I'm listening…" : m.follow_up ? "Still listening… say “that's all” when you're done." : "Listening…"); window.JarvisOrb?.ripple(COLORS.listen); if (m.wake) log("route", "Wake word <b>Hey JARVIS</b>"); }
@@ -490,9 +497,28 @@ function handle(m) {
 }
 
 /* ---------------------------------------------------------------- voice output */
+// Replies arrive as a queue of clips (one per sentence, while the answer is still being written),
+// or as one clip for short answers. They play back to back; "speaking" covers the whole queue.
 let actx, analyser;
-function playAudio(b64) {
+const audioQ = [];
+let qPlaying = false, streamedTurn = false;
+function playAudio(b64, opts = {}) {
+  if (opts.stream) streamedTurn = true;
+  audioQ.push(b64);
+  if (!qPlaying) playNext();
+}
+function playNext() {
   const p = $("#player");
+  const b64 = audioQ.shift();
+  if (!b64) {                                     // queue drained: JARVIS has finished speaking
+    qPlaying = false;
+    send({ type: "playback", on: false });
+    window.JarvisOrb?.setLevel(0); window.JarvisOrb?.setSpectrum(null);
+    lightAll(speakTarget);
+    if (!busy) setState("idle");
+    return;
+  }
+  qPlaying = true;
   p.src = "data:audio/mpeg;base64," + b64;
   try {
     if (!actx) {
@@ -501,20 +527,16 @@ function playAudio(b64) {
     }
     actx.resume();
   } catch { /* visualiser optional */ }
-  const target = speakTarget;
+  const target = streamedTurn ? null : speakTarget;   // karaoke lighting only for single-clip replies
   p.play().then(() => {
-    setState("speaking"); send({ type: "playback", on: true, seconds: isFinite(p.duration) ? p.duration : 30 });
+    setState("speaking");
+    send({ type: "playback", on: true, seconds: (isFinite(p.duration) ? p.duration : 8) + audioQ.length * 4 });
     if (target) clearTimeout(target.timer);
     const words = target ? target.words : [], cum = [];
     let total = 0; words.forEach((w) => { total += w.textContent.length + 2; cum.push(total); });
     const buf = new Uint8Array(analyser ? analyser.frequencyBinCount : 0), bins = new Float32Array(48);
     const tick = () => {
-      if (p.paused || p.ended) {
-        send({ type: "playback", on: false });
-        window.JarvisOrb?.setLevel(0); window.JarvisOrb?.setSpectrum(null); lightAll(target);
-        if (!busy) setState("idle");
-        return;
-      }
+      if (p.paused || p.ended) return;
       if (analyser) {
         analyser.getByteFrequencyData(buf); let s = 0;
         for (let i = 0; i < 48; i++) { bins[i] = Math.min(1, (buf[i + 2] / 255) ** 1.6 * 1.5); s += bins[i]; }
@@ -527,13 +549,19 @@ function playAudio(b64) {
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
-  }).catch(() => lightAll(target));
+  }).catch(() => playNext());
 }
-// "Speech ended" must not depend on animation frames (a hidden window has none): use the audio element's events.
-["ended", "pause", "error"].forEach((ev) => $("#player").addEventListener(ev, () => send({ type: "playback", on: false })));
+// Clip boundaries use the audio element's own events (a hidden window runs no animation frames).
+$("#player").addEventListener("ended", () => playNext());
+$("#player").addEventListener("error", () => { if (qPlaying) playNext(); });
 
 function stopSpeaking() {
-  const p = $("#player"); p.pause(); p.currentTime = 0;
+  const p = $("#player");
+  audioQ.length = 0;
+  const was = qPlaying;
+  qPlaying = false;
+  p.pause(); p.currentTime = 0;
+  if (was) send({ type: "playback", on: false });
   window.JarvisOrb?.setLevel(0); window.JarvisOrb?.setSpectrum(null); lightAll(speakTarget);
 }
 function toast(t) {
@@ -547,15 +575,36 @@ const input = $("#input");
 function run(text) {
   text = text.trim();
   if (!text || busy) return;
-  stopSpeaking(); userMsg(text); turn = null; clearReply();
+  stopSpeaking(); streamedTurn = false; userMsg(text); turn = null; clearReply();
   send({ type: "chat", text });
   recent.unshift(text); recent.splice(8);
   caption(`“${text.length > 90 ? text.slice(0, 88) + "…" : text}”`);
   setBusy(true); setState("thinking");
 }
 function submit() { const t = input.value; if (!t.trim() || busy) return; input.value = ""; input.style.height = ""; run(t); }
-function listen() { if (busy) return; stopSpeaking(); window.JarvisOrb?.pulse(); send({ type: "listen" }); }
-function cancel() { send({ type: "cancel" }); stopSpeaking(); for (const id of [...pending.keys()]) answer(id, false); }
+function listen() { stopSpeaking(); window.JarvisOrb?.pulse(); send({ type: "listen" }); }  // interrupts if busy
+function cancel() {
+  send({ type: "cancel" });   // the server stops listening, thinking, tools and speech
+  stopSpeaking();
+  for (const id of [...pending.keys()]) answer(id, false);
+  settleStopped();
+}
+/** Back to Standby at once, without waiting for the server to confirm. */
+function settleStopped() {
+  if (turn) {
+    turn.body.classList.remove("caret");
+    if (!turn.text) turn.body.innerHTML = md("Stopped.");
+    if (turn.steps) settlePipeline(turn.steps);
+    turn = null;
+  }
+  $("#sheet").classList.add("hidden"); $(".stage__text").style.visibility = "";
+  $("#mic").classList.remove("is-live");
+  window.JarvisOrb?.setLevel(0);
+  busy = false;
+  setState("idle");
+  syncStop();
+  caption("Stopped.");
+}
 function setVoice(on) { voiceOn = on; $("#voice-toggle").checked = on; send({ type: "voice_reply", on }); if (!on) stopSpeaking(); }
 
 /* ---------------------------------------------------------------- command palette */

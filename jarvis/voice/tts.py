@@ -53,6 +53,12 @@ def speak_sapi(text: str) -> None:
 
 
 _local_playing = threading.Event()
+_stop_local = threading.Event()
+
+
+def stop_local() -> None:
+    """Cut off speech that is playing through Windows (the window hidden in the tray)."""
+    _stop_local.set()
 
 
 def local_playing() -> bool:
@@ -71,10 +77,17 @@ def play_local(mp3: bytes) -> None:
         f.write(mp3)
     mci = ctypes.windll.winmm.mciSendStringW
     alias = "jv" + uuid.uuid4().hex[:6]
+    _stop_local.clear()
     _local_playing.set()
     try:
         if mci(f'open "{path}" type mpegvideo alias {alias}', None, 0, 0) == 0:
-            mci(f"play {alias} wait", None, 0, 0)
+            mci(f"play {alias}", None, 0, 0)
+            buf = ctypes.create_unicode_buffer(32)
+            while not _stop_local.wait(0.1):   # poll, so Stop can cut speech off mid-sentence
+                mci(f"status {alias} mode", buf, 32, 0)
+                if buf.value != "playing":
+                    break
+            mci(f"stop {alias}", None, 0, 0)
             mci(f"close {alias}", None, 0, 0)
     finally:
         _local_playing.clear()
@@ -82,6 +95,24 @@ def play_local(mp3: bytes) -> None:
             os.remove(path)
         except OSError:
             pass
+
+
+async def synthesize_clean(text: str) -> bytes | None:
+    """MP3 for already-cleaned text (streaming speech). None if synthesis fails."""
+    try:
+        return await asyncio.wait_for(synthesize_edge(text), timeout=12)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def streaming_supported() -> bool:
+    """Sentence-by-sentence speech needs clips we can queue: the neural (edge) voice."""
+    return settings.tts_engine == "edge"
+
+
+def mp3_seconds(mp3: bytes) -> float:
+    """Rough clip length: edge-tts sends 24 kHz mono MP3 at 48 kbit/s (6,000 bytes per second)."""
+    return len(mp3) / 6000
 
 
 async def speak(text: str) -> bytes | None:

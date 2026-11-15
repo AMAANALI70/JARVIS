@@ -297,14 +297,40 @@ def type_text(text: str, window_title: str = "") -> str:
         res = window_action(window_title, "focus")
         if res.startswith("No window"):
             return res
-        time.sleep(0.4)
-    # pyautogui.write cannot type non-ASCII; paste those through the clipboard instead.
-    if text.isascii():
-        pyautogui.write(text.replace("\r\n", "\n"), interval=0.005)
-    else:
-        subprocess.run(["clip"], input=text.encode("utf-16-le"), check=True)
-        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.5)
+    # Paste rather than type key by key: typing raced the window switch and dropped the first character
+    # (measured: "Screen tools work" arrived as "creen tools work"). The user's clipboard is put back after.
+    if _paste(text.replace("\r\n", "\n").replace("\n", "\r\n")):
+        return f"Typed {len(text)} characters."
+    pyautogui.write(text.replace("\r\n", "\n"), interval=0.01)  # fallback if the clipboard is busy
     return f"Typed {len(text)} characters."
+
+
+def _paste(text: str) -> bool:
+    import pyautogui
+    import win32clipboard as cb
+
+    saved = None
+    try:
+        cb.OpenClipboard()
+        try:
+            saved = cb.GetClipboardData(cb.CF_UNICODETEXT) if cb.IsClipboardFormatAvailable(cb.CF_UNICODETEXT) else None
+            cb.EmptyClipboard()
+            cb.SetClipboardData(cb.CF_UNICODETEXT, text)
+        finally:
+            cb.CloseClipboard()
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.3)  # let the app read the clipboard before restoring it
+        cb.OpenClipboard()
+        try:
+            cb.EmptyClipboard()
+            if saved is not None:
+                cb.SetClipboardData(cb.CF_UNICODETEXT, saved)
+        finally:
+            cb.CloseClipboard()
+        return True
+    except Exception:  # noqa: BLE001 - clipboard locked by another app
+        return False
 
 
 @registry.tool(

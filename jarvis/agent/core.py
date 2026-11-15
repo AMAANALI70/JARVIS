@@ -37,6 +37,8 @@ CATEGORY_HINTS = {
     "web": r"\b(search|google|look up|research|news|website|web|internet|online|latest|article|summari[sz]e .*https?|https?://|find out)",
     "personal": r"\b(task|to-?do|remind|reminder|note|briefing|schedule|today|plan my|organi[sz]e my day|agenda)",
     "system": r"\b(cpu|ram|memory usage|battery|disk|system|status|time|date)",
+    "screen": r"\b(screen|click|press the|tap|button|field|form|fill|dialog|menu|tab|check ?box|tick|select|"
+              r"what'?s (?:on|this|that)|this (?:error|message|window|popup|page)|on my screen|in (?:this|the) (?:app|window))",
 }
 ALWAYS_TOOLS = {"remember", "recall", "open_app", "open_url"}
 
@@ -74,6 +76,10 @@ How you work:
 - Sensitive actions (running non-trivial commands, deleting, moving, overwriting, closing windows) trigger a
   confirmation prompt to the user automatically — just call the tool; if it is declined, accept that.
 - After opening an app, give it a moment, then you may type into it (type_text with window_title).
+- To work inside an app (click a button, fill a form, read an error): look_at_screen first, then click_on /
+  fill_in using the #ids it returns (fill_in, not type_text, for any field you've looked at). Prefer this to
+  guessing keyboard shortcuts. Look again after the window
+  changes. Never operate JARVIS's own window, and never handle passwords: the user types those.
 - When asked to *write something* into an app ("write whatever you think is right", "a poem about…", "an email
   to…"), compose it yourself first (it's your words they want, never the instruction itself), then open the
   app and type_text your composed text.
@@ -435,16 +441,44 @@ class Agent:
             self.emit("tool_end", {"id": tid, "name": name, "ok": False, "result": "Declined by user"})
             store.log("declined", {"tool": name, "args": args})
             return "The user declined this action. Do not retry it; ask what they'd prefer instead."
-        result = registry.run(name, args)
+        if self._cancel.is_set():  # Stop pressed during the approval or before the tool began
+            self.emit("tool_end", {"id": tid, "name": name, "ok": False, "result": "Stopped"})
+            return "Stopped by the user."
+        result = self._run_tool(name, args)
+        if result is None:  # Stop pressed while the tool was running
+            self.emit("tool_end", {"id": tid, "name": name, "ok": False, "result": "Stopped"})
+            store.log("stopped", {"tool": name, "args": args})
+            return "Stopped by the user."
         if name == "research":  # remember numbered sources ("[n] title\nurl") for the answer's link list
             self._sources = [(int(n), t.strip(), u.strip()) for n, t, u in
                              re.findall(r"^\[(\d+)\] (.+)\n(https?://\S+)", result, re.M)]
+        if name == "look_at_screen":
+            from ..tools.screen import LAST_LOOK_UNTRUSTED
+
+            if LAST_LOOK_UNTRUSTED["value"]:
+                self._tainted = True  # a browser / mail window: its text could carry hidden instructions
         if name in UNTRUSTED_SOURCES:
             self._tainted = True  # from here on, this turn's actions need approval (prompt-injection guard)
         ok = not result.startswith("ERROR")
         self.emit("tool_end", {"id": tid, "name": name, "ok": ok, "result": result[:1500]})
         store.log("tool", {"tool": name, "args": args, "ok": ok})
         return result
+
+    def _run_tool(self, name: str, args: dict) -> str | None:
+        """Run a tool without making Stop wait for it. Returns None if Stop was pressed first.
+        (A Python thread can't be killed; a tool that's mid-way simply finishes in the background
+        and its result is thrown away. Shell commands are started as jobs we *can* kill.)"""
+        box: list = []
+        worker = threading.Thread(target=lambda: box.append(registry.run(name, args)), daemon=True)
+        worker.start()
+        while worker.is_alive():
+            if self._cancel.wait(0.1):
+                if name == "run_command":
+                    from ..tools.dev import kill_running
+
+                    kill_running()
+                return None
+        return box[0] if box else "ERROR: the tool ended without a result."
 
     def _with_sources(self, text: str) -> str:
         """Research answers must have clickable sources. Models often write [1] or [title][2] without

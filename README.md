@@ -83,7 +83,19 @@ sequenceDiagram
 | **Ctrl+K** | Command palette: modes, presence, recent commands, suggestions |
 | **Ctrl+[ / Ctrl+]** | Conversation / Workspace drawers |
 | **Y / N** | Allow / deny an approval |
-| **Esc** | Stop the current task and speech |
+| **Esc** or the **Stop** button | Stop everything at once: listening, thinking, a running tool or command, and speech |
+| Say **"Hey JARVIS"** while it's talking | Interrupts it and listens to you (Ctrl+Alt+J and the mic button interrupt too) |
+| Keep talking after a reply | Conversation mode: it listens again for 7 s, no wake word needed. "That's all" ends it |
+| **"click Save"**, "what does this error say?", "fill the search box with…" | Screen understanding: JARVIS reads the window you're using and operates it |
+
+**Voice.** Replies are spoken sentence by sentence *while* the answer is still being written, so JARVIS starts
+talking about 3 s after you ask (it used to wait for the whole answer: 12-15 s). Code, tables and links are
+shown, not read out, and long answers end with "the rest is on screen".
+
+**Screen understanding.** JARVIS reads any app window through Windows UI Automation (the accessibility
+interface screen readers use): exact button, menu and field names, on this PC. Simple clicks ("click File")
+run instantly without AI; anything more ("put my address into this form") is planned by the AI using
+`look_at_screen`, `click_on` and `fill_in`.
 
 The screen: the **orb** (centre) shows state and reacts to voices. The **headline** is the reply's first sentence, with the full answer formatted beneath it. The words light up as JARVIS speaks. The **Dynamic Island** (top) shows what's running right now. **Conversation** (left) holds the full history, including past days. **Workspace** (right) holds activity, tasks, reminders, memory, and system settings.
 
@@ -230,6 +242,11 @@ The user is trusted. **Content is not**: web pages, files and search results can
 | Secrets (`.env`, keys, SSH, browser password stores) are never readable by the AI | API-key theft and exfiltration |
 | Web reading blocks localhost and private-network addresses, including via redirects | Probing your router or local services |
 | Declined actions are never retried; everything is logged in Workspace → Activity | Silent persistence |
+| Screen tools never read or act on **JARVIS's own window** | A web page making JARVIS press its own "Allow" button |
+| Screen tools never read or type into **password fields**, and refuse password managers, UAC and Windows Security prompts | Secrets reaching the AI |
+| Clicking Delete / Send / Pay / Buy / Submit / Yes / OK / Allow…, and filling card, OTP or PIN fields, asks first | Irreversible actions by mistake |
+| Text read from a browser or mail window marks the request untrusted (later actions need approval) | Prompt injection from what's on screen |
+| While JARVIS is speaking, the wake word ignores replies that mention its own name | JARVIS waking itself |
 
 ## 7. Memory and data
 

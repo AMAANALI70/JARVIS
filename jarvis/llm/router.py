@@ -6,6 +6,7 @@ Both sides speak the OpenAI chat-completions protocol, so any compatible provide
 from __future__ import annotations
 
 import re
+import threading
 import time
 
 import httpx
@@ -29,6 +30,7 @@ class Brain:
         self.client = OpenAI(base_url=provider.base_url, api_key=provider.api_key or "none", timeout=timeout, max_retries=0)
         self._healthy: tuple[float, bool] = (0.0, False)
         self.missing_model = False
+        self._refreshing = False
 
     @property
     def label(self) -> str:
@@ -57,6 +59,22 @@ class Brain:
             ok = False
         self._healthy = (time.time(), ok)
         return ok
+
+    def cached_health(self) -> bool:
+        """Last known health, instantly (for the UI). A stale value is refreshed in the background, so
+        building a status never waits on the network (that used to stall the app by up to 4 s)."""
+        checked, ok = self._healthy
+        if time.time() - checked >= 30 and not self._refreshing:
+            self._refreshing = True
+
+            def refresh():
+                try:
+                    self.healthy()
+                finally:
+                    self._refreshing = False
+
+            threading.Thread(target=refresh, daemon=True).start()
+        return ok if checked else self.provider.available
 
     def mark_unhealthy(self) -> None:
         self._healthy = (time.time(), False)
@@ -94,8 +112,8 @@ class Router:
     def status(self) -> dict:
         return {
             "mode": self.mode,
-            "local": {"model": self.local.provider.model, "online": self.local.healthy()},
-            "cloud": {"model": self.cloud.provider.model, "online": self.cloud.healthy(),
+            "local": {"model": self.local.provider.model, "online": self.local.cached_health()},
+            "cloud": {"model": self.cloud.provider.model, "online": self.cloud.cached_health(),
                       "configured": self.cloud.provider.available},
         }
 

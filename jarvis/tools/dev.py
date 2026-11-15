@@ -64,16 +64,34 @@ def run_command(command: str, cwd: str = "", timeout: int = 120, background: boo
     wd = str(resolve(cwd)) if cwd else None
     if background:
         return start_job(command, wd)
+    proc = subprocess.Popen(
+        _shell(command), cwd=wd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    _RUNNING.add(proc)  # so the Stop button can kill it
     try:
-        r = subprocess.run(
-            _shell(command), cwd=wd, capture_output=True, text=True, timeout=max(5, min(timeout, 900)),
-            encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired as e:
-        return f"TIMEOUT after {timeout}s.\nPartial output:\n{(e.stdout or '')[-4000:]}"
-    out = (r.stdout or "")[-8000:]
-    err = (r.stderr or "")[-4000:]
-    return f"exit code: {r.returncode}\n--- stdout ---\n{out}\n--- stderr ---\n{err}".strip()
+        out, err = proc.communicate(timeout=max(5, min(timeout, 900)))
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        out, _ = proc.communicate()
+        return f"TIMEOUT after {timeout}s.\nPartial output:\n{(out or '')[-4000:]}"
+    finally:
+        _RUNNING.discard(proc)
+    return f"exit code: {proc.returncode}\n--- stdout ---\n{(out or '')[-8000:]}\n--- stderr ---\n{(err or '')[-4000:]}".strip()
+
+
+_RUNNING: set[subprocess.Popen] = set()
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def kill_running() -> None:
+    """Stop button: end any foreground command JARVIS is running (and its child processes)."""
+    for proc in list(_RUNNING):
+        _kill_tree(proc)
 
 
 # ------------------------------------------------------------ background jobs

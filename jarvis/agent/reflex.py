@@ -78,6 +78,27 @@ def dictation_or_compose(body: str) -> tuple[str, str]:
     return ("compose", raw) if COMPOSE.search(raw) else ("dictate", _strip_quotes(raw))
 
 
+def _screen_match(target: str) -> float:
+    """Confidence that `target` names a clickable element in the user's current window (0 = not there)."""
+    try:
+        import uiautomation as auto
+
+        from ..tools import screen
+
+        with auto.UIAutomationInitializerInThread():
+            hwnd = screen._user_window()
+            if not hwnd or screen._check_allowed(hwnd):
+                return 0.0
+            c = screen._match_by_name(hwnd, target)
+            if c is None:
+                return 0.0
+            name = (c.Name or "").strip().lower()
+            t = target.strip().strip("'\"“”").lower()
+            return 0.95 if name == t else 0.85 if name.startswith(t) else 0.0
+    except Exception:  # noqa: BLE001 - never let the fast path break the slow one
+        return 0.0
+
+
 def decide(text: str) -> Decision | None:
     """Return a confident Decision, or None to hand the request to the LLM."""
     from ..tools.desktop import find_window_scored, resolve_app
@@ -150,6 +171,14 @@ def decide(text: str) -> Decision | None:
         keys = re.sub(r"\s*(?:\+|plus|and)\s*", "+", m.group(1).strip()).replace("control", "ctrl").replace("return", "enter").replace("escape", "esc")
         keys = keys.replace("page up", "pageup").replace("page down", "pagedown")
         cands.append(Decision("press_keys", 0.93, [Step("press_keys", {"keys": keys})], f"Pressed {keys}."))
+
+    # click a named button / menu / tab in the window the user is using (verified to exist first)
+    m = re.fullmatch(r"(?:click|press|tap|hit|select)\s+(?:on\s+)?(?:the\s+)?[\"'“]?(.+?)[\"'”]?"
+                     r"(?:\s+(?:button|link|tab|menu|option|checkbox|icon))?", t, re.I)
+    if m and not cands and len(m.group(1)) <= 40:
+        conf = _screen_match(m.group(1))
+        if conf:
+            cands.append(Decision("click_on", conf, [Step("click_on", {"target": m.group(1)})], f"Clicked {m.group(1)}."))
 
     # web search
     m = re.fullmatch(r"(?:google|search (?:google |the web )?for|search|look up)\s+(.+)", t, re.I)

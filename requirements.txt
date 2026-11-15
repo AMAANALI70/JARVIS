@@ -21,3 +21,4 @@ pillow
 keyboard
 openwakeword
 pywin32
+uiautomation
