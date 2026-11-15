@@ -22,6 +22,7 @@ import re
 from . import presence
 from .agent.core import Agent
 from .voice import enroll as voice_enroll
+from .voice.mic import FRAME, PREROLL_FRAMES, mic
 from .voice.wake import WakeWord
 from .config import settings
 from .memory import store
@@ -51,6 +52,24 @@ def save_pref(key: str, value) -> None:
 prefs = _load_prefs()  # small UI-set preferences that override .env defaults
 
 
+WAKE_LOG = settings.db_path.parent / "wake.log"
+# Things people say to end a voice conversation (also what Whisper tends to invent from faint noise).
+END_PHRASES = re.compile(
+    r"^\W*(?:no+|nope|nothing|nothing else|that'?s (?:all|it)|that is all|that will be all|that'll be all|stop|"
+    r"stop listening|never ?mind|go to sleep|goodbye|bye|ok(?:ay)?|you|thanks?(?: you)?(?: (?:so|very) much)?"
+    r"(?: jarvis)?|thanks for watching)\W*$", re.I)
+
+
+def _wake_log(score: float, frames: int, ok: bool, how: str, heard: str) -> None:
+    """A small local record of wake decisions, for tuning (data/wake.log, last ~400 lines)."""
+    try:
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} score={score:.2f} frames={frames} {'WAKE' if ok else 'ignored'} via {how} heard={heard[:80]!r}\n"
+        old = WAKE_LOG.read_text(encoding="utf-8").splitlines(keepends=True)[-400:] if WAKE_LOG.exists() else []
+        WAKE_LOG.write_text("".join(old) + line, encoding="utf-8")
+    except OSError:
+        pass
+
+
 class Hub:
     """Broadcasts events to every connected UI and owns the single agent instance."""
 
@@ -63,6 +82,9 @@ class Hub:
         self.busy = False
         self.ui_speaking_until = 0.0     # self-expiring: a lost "speech ended" message can't mute forever
         self.enrolling = False
+        self.verifying = False
+        self.conversation = bool(prefs.get("conversation", True))   # keep listening after each spoken reply
+        self._audio_sent_at = 0.0
         self.wake_confirmed = self.wake_rejected = 0
         self.wake = WakeWord(self._on_wake, threshold=prefs.get("wake_threshold", settings.wake_threshold),
                              is_muted=self.wake_muted)
@@ -71,16 +93,46 @@ class Hub:
     # ------------------------------------------------------------ presence
     def wake_muted(self) -> bool:
         """Checked on every audio frame (not cached), so it can never get stuck."""
-        return (self.listening or self.busy or self.enrolling or tts.local_playing()
-                or time.time() < self.ui_speaking_until)
+        return (self.listening or self.busy or self.enrolling or self.verifying or self.speaking())
+
+    def speaking(self) -> bool:
+        return tts.local_playing() or time.time() < self.ui_speaking_until
 
     def _sync_wake_mute(self) -> None:  # kept for call sites; muting is now computed live
         pass
 
-    def _on_wake(self) -> None:
+    def _on_wake(self, score: float = 1.0, frames: int = 1) -> None:
         """Runs on the wake-word thread."""
         if self.loop:
-            asyncio.run_coroutine_threadsafe(self.listen(after_wake=True), self.loop)
+            asyncio.run_coroutine_threadsafe(self.confirm_wake(score, frames), self.loop)
+
+    async def confirm_wake(self, score: float, frames: int) -> None:
+        """Stage 2. A strong, sustained match on the user's own voice profile is accepted outright
+        (measured on their recordings: real wakes 0.87-0.97, look-alikes <= 0.14, while Whisper misheard
+        1 in 5 real wakes). Borderline matches need the name in a quick transcript of the last ~3 s.
+        Either way this takes about a second and never opens a long recording for a false alarm."""
+        if self.listening or self.busy or self.verifying:
+            return
+        self.verifying = True
+        fired_at = time.time() - 0.5     # the detector watched ~0.5 s more after the phrase before reporting
+        heard, how = "", "voice profile"
+        try:
+            ok = self.wake.personal and score >= 0.65 and frames >= 3
+            if not ok:
+                how = "transcript"
+                heard = await asyncio.to_thread(stt.transcribe, mic.snapshot(3.2))
+                ok = bool(WAKE_NAME.search(heard))
+        except Exception as e:  # noqa: BLE001
+            ok, heard = False, f"error: {e}"
+        finally:
+            self.verifying = False
+        _wake_log(score, frames, ok, how, heard)
+        if not ok:
+            self.wake_rejected += 1
+            await self.broadcast("activity", {"kind": "info", "text": f"Ignored a false wake ({score:.2f}; heard “{heard[:50] or '…'}”)"})
+            return
+        self.wake_confirmed += 1
+        await self.listen(after_wake=True, since=fired_at)
 
     def talk_from_anywhere(self) -> None:
         """Global hotkey / tray: start listening, bringing JARVIS forward if it was hidden."""
@@ -151,16 +203,29 @@ class Hub:
         if not audio:
             return
         if self.clients and presence.window_visible():
+            self._audio_sent_at = time.time()
             await self.broadcast("audio", {"mp3": base64.b64encode(audio).decode()})
         else:  # hidden in the tray (or no window): speak through Windows directly (mutes wake while playing)
             await asyncio.to_thread(tts.play_local, audio)
+
+    async def _speech_done(self) -> None:
+        """Wait until JARVIS has finished speaking (the window reports when its audio starts and ends)."""
+        if time.time() - self._audio_sent_at < 3:      # audio just went to the window: give it a moment to start
+            for _ in range(20):
+                if self.speaking():
+                    break
+                await asyncio.sleep(0.1)
+        for _ in range(900):
+            if not self.speaking():
+                break
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(0.35)                        # let the room go quiet so the mic doesn't hear the tail
 
     async def chat(self, text: str, spoken: bool = False) -> None:
         text = text.strip()
         if not text:
             return
         self.busy = True
-        self._sync_wake_mute()
         try:
             await self.broadcast("user", {"text": text, "spoken": spoken})
             reply = await asyncio.to_thread(self.agent.handle, text)
@@ -168,50 +233,64 @@ class Hub:
         finally:
             self.busy = False
         await self.say(reply)
-        self._sync_wake_mute()
         await self.broadcast("state", self.state())
+        if spoken and self.conversation and self.voice_reply:
+            asyncio.create_task(self._follow_up())       # conversation mode: no wake word needed for the next thing
 
-    async def listen(self, after_wake: bool = False) -> None:
+    async def _follow_up(self) -> None:
+        await self._speech_done()
+        await self.listen(follow_up=True)
+
+    async def listen(self, after_wake: bool = False, follow_up: bool = False, since: float = 0.0) -> None:
+        """Record one utterance and act on it.
+        after_wake: the recording starts with ~5 s of buffered audio; `since` (when the wake phrase ended)
+                    says where the actual request begins.
+        follow_up:  conversation mode: listening again after a reply; silence simply ends the conversation."""
         if self.listening or self.busy:
             return
         self.listening = True
-        self._sync_wake_mute()
-        await self.broadcast("listening", {"on": True, "wake": after_wake})
+        await self.broadcast("listening", {"on": True, "wake": after_wake, "follow_up": follow_up})
+        t_sub = time.time()
         try:
             audio = await asyncio.to_thread(
                 stt.record_until_silence, on_level=lambda v: self.emit_threadsafe("level", {"v": round(v, 3)}),
-                after_wake=after_wake,
+                after_wake=after_wake, wait_seconds=7.0 if follow_up else 6.0,
             )
-            await self.broadcast("listening", {"on": False, "transcribing": True})
-            text = await asyncio.to_thread(stt.transcribe, audio)
+            if after_wake and since and mic.running:
+                # keep only what was said after the wake phrase
+                buffered = PREROLL_FRAMES * FRAME / stt.RATE
+                audio = audio[max(0, int((buffered - (t_sub - since) - 0.2) * stt.RATE)):]
+                # Is there a real request after the phrase? Count 50 ms slices clearly above room noise;
+                # the tail end of "…vis" alone (under ~0.35 s) doesn't count, or Whisper invents a word for it.
+                n = audio.size // 800
+                loud = int((np.sqrt((audio[:n * 800].reshape(n, 800) ** 2).mean(axis=1)) > 0.012).sum()) if n else 0
+                if loud < 7:
+                    audio = audio[:0]
+            await self.broadcast("listening", {"on": False, "transcribing": bool(audio.size)})
+            text = await asyncio.to_thread(stt.transcribe, audio) if audio.size else ""
         except Exception as e:  # noqa: BLE001
             await self.broadcast("activity", {"kind": "error", "text": f"Voice input failed: {e}"})
             text = ""
         finally:
             self.listening = False
             await self.broadcast("listening", {"on": False})
-            self._sync_wake_mute()
         if not re.search(r"[a-z0-9]", text, re.I):
             text = ""  # Whisper renders silence as "..." — that's not a request
         if after_wake:
-            # Stage 2: the recording starts ~1.6 s before the trigger, so it contains the wake phrase.
-            # No Jarvis-like name in the transcript = a look-alike ("Hey Travis") or noise: ignore silently.
-            if not WAKE_NAME.search(text):
-                self.wake_rejected += 1
-                await self.broadcast("activity", {"kind": "info", "text": f"Ignored a false wake (heard: “{text[:60] or '…'}”)"})
-                await self.broadcast("idle", {})
-                return
-            self.wake_confirmed += 1
-            # The pre-roll holds the wake phrase itself; keep only what came after it.
-            # Whisper hears the wake phrase many ways ("hey Jarvis", "here Jarvis", "a Jervis"…):
-            # drop up to one leading word plus any Jarvis-like name.
+            # Drop any leftover of the wake phrase ("Jarvis", "…vis,", "hey Jarvis").
             text = re.sub(r"^\W*(?:[a-z']+[\s,]+)?j[ae]r?\s?v[iey]s(?:'s)?\b\W*", "", text, flags=re.I).strip()
-            if not re.search(r"[a-z0-9]", text, re.I):  # just "Hey JARVIS": acknowledge, then listen for the actual request
+            if not re.search(r"[a-z0-9]", text, re.I):  # just "Hey JARVIS": acknowledge, then listen
                 await self.broadcast("final", {"text": "Yes?", "greeting": True})
                 await self.say("Yes?")
-                await asyncio.sleep(0.9)  # let "Yes?" finish so the mic doesn't hear it
-                await self.listen()
+                await self._speech_done()
+                await self.listen(follow_up=True)
                 return
+        if follow_up and (not text or END_PHRASES.match(text)):
+            if re.search(r"thank", text, re.I):
+                await self.broadcast("final", {"text": "You're welcome.", "greeting": True})
+                await self.say("You're welcome.")
+            await self.broadcast("conversation", {"on": False})
+            return
         if text:
             await self.chat(text, spoken=True)
         else:
@@ -221,6 +300,7 @@ class Hub:
         return {
             "brain": self.agent.router.status(),
             "voice_reply": self.voice_reply,
+            "conversation": self.conversation,
             "tasks": store.tasks(),
             "reminders": store.pending_reminders()[:10],
             "facts": store.facts(30),
@@ -425,6 +505,10 @@ async def ws_endpoint(ws: WebSocket):
                 await hub.broadcast("state", await asyncio.to_thread(hub.state))
             elif kind == "autostart":
                 presence.set_autostart(bool(msg.get("on")))
+                await hub.broadcast("state", await asyncio.to_thread(hub.state))
+            elif kind == "conversation_mode":
+                hub.conversation = bool(msg.get("on"))
+                save_pref("conversation", hub.conversation)
                 await hub.broadcast("state", await asyncio.to_thread(hub.state))
             elif kind == "enroll":
                 asyncio.create_task(hub.enroll(msg, ws))

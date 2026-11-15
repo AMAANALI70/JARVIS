@@ -11,6 +11,8 @@ from ..config import settings
 
 def clean_for_speech(text: str) -> str:
     text = re.sub(r"```.*?```", " I've put the code on screen. ", text, flags=re.S)
+    # The neural voice spells "J.A.R.V.I.S." letter by letter; it should say the name.
+    text = re.sub(r"\bJ\.\s?A\.\s?R\.\s?V\.\s?I\.\s?S\b\.?|\bJARVIS\b", "Jarvis", text)
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"https?://\S+", "", text)

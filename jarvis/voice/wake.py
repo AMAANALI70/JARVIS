@@ -24,7 +24,7 @@ MODEL = "hey_jarvis"
 
 
 class WakeWord:
-    def __init__(self, on_wake: Callable[[], None], threshold: float = 0.35,
+    def __init__(self, on_wake: Callable[[float, int], None], threshold: float = 0.35,
                  is_muted: Callable[[], bool] | None = None):
         self.on_wake = on_wake
         self.threshold = threshold
@@ -85,6 +85,7 @@ class WakeWord:
         q = mic.subscribe()
         model = self._model
         cooldown_until = peak_at = 0.0
+        window: list[float] | None = None
         try:
             while not self._stop.is_set():
                 if self._reload.is_set():
@@ -98,18 +99,30 @@ class WakeWord:
                 except queue.Empty:
                     continue
                 if time.time() < cooldown_until or self.is_muted():
+                    window = None
                     continue
-                score = model.predict((np.clip(f, -1, 1) * 32767).astype(np.int16))[MODEL]
+                score = float(model.predict((np.clip(f, -1, 1) * 32767).astype(np.int16))[MODEL])
                 self.frames += 1
                 now = time.time()
                 if score > self.peak or now - peak_at > 10:
-                    self.peak, peak_at = float(score), now
-                if score >= self.threshold:
-                    model.reset()
-                    cooldown_until = now + 2.0
-                    try:
-                        self.on_wake()
-                    except Exception as e:  # noqa: BLE001
-                        print("wake handler failed:", e)
+                    self.peak, peak_at = score, now
+                if window is None:
+                    if score >= self.threshold:
+                        window = [score]          # a candidate: watch the next ~0.5 s before deciding
+                    continue
+                window.append(score)
+                if len(window) < 7:
+                    continue
+                best, strong = max(window), sum(s >= self.threshold for s in window)
+                window = None
+                # One isolated frame over the line is usually noise; a real "Hey JARVIS" holds for several.
+                if strong < (2 if self.personal else 1):
+                    continue
+                model.reset()
+                cooldown_until = time.time() + 2.0
+                try:
+                    self.on_wake(best, strong)
+                except Exception as e:  # noqa: BLE001
+                    print("wake handler failed:", e)
         finally:
             mic.unsubscribe(q)

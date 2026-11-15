@@ -56,11 +56,19 @@ def record_fixed(seconds: float, on_level=None) -> np.ndarray:
 
 
 def record_until_silence(max_seconds: float = 20, silence_seconds: float = 1.2, on_level=None,
-                         after_wake: bool = False) -> np.ndarray:
+                         after_wake: bool = False, wait_seconds: float = 6.0) -> np.ndarray:
+    """Record until the speaker pauses. `wait_seconds` = how long to wait for speech to start."""
+    from .mic import FRAME, PREROLL_FRAMES, mic
+
     frames: list[np.ndarray] = []
     noise_floor, silent_for, heard_speech, elapsed = None, 0.0, False, 0.0
     # After a wake word the user is usually already talking: skip calibration, use a fixed floor.
     calibrate = 0.0 if after_wake else 0.3
+    # After a wake, the first ~5 s is buffered past audio (the wake phrase and any pause while it was being
+    # confirmed). A pause inside that buffer must not end the recording before live audio is reached.
+    buffered = PREROLL_FRAMES * FRAME / RATE + 1.0 if after_wake and mic.running else 0.0
+    max_seconds += buffered
+    wait_seconds += buffered
     if after_wake:
         noise_floor = 0.006
     for data, dur in _frames(max_seconds, after_wake):
@@ -77,9 +85,9 @@ def record_until_silence(max_seconds: float = 20, silence_seconds: float = 1.2, 
             heard_speech, silent_for = True, 0.0
         else:
             silent_for += dur
-        if heard_speech and silent_for >= silence_seconds:
+        if heard_speech and silent_for >= silence_seconds and elapsed > buffered:
             break
-        if not heard_speech and elapsed > 6:  # nothing said within 6 s
+        if not heard_speech and elapsed > wait_seconds:  # nothing said in time
             break
     audio = np.concatenate(frames) if frames else np.zeros(0, dtype=np.float32)
     return audio if heard_speech else np.zeros(0, dtype=np.float32)
@@ -118,18 +126,26 @@ def _to_wav(audio: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-def transcribe(audio: np.ndarray) -> str:
+def transcribe(audio: np.ndarray, prompt: str = "") -> str:
+    """`prompt` is a spelling hint for Whisper (e.g. the assistant's name)."""
     if audio.size < RATE * 0.3:
         return ""
+    # Quiet microphones make Whisper guess ("Thank you."). Bring the level up first (never amplify pure noise).
+    peak = float(np.abs(audio).max())
+    if 0.02 < peak < 0.5:
+        audio = audio * (0.7 / peak)
     if settings.stt_engine == "groq" and settings.cloud.api_key:
         try:
+            extra = {"prompt": prompt} if prompt else {}
             r = _groq_client().audio.transcriptions.create(
-                model="whisper-large-v3-turbo", file=("speech.wav", _to_wav(audio)), language="en", temperature=0.0
+                model="whisper-large-v3-turbo", file=("speech.wav", _to_wav(audio)), language="en",
+                temperature=0.0, **extra,
             )
             return r.text.strip()
         except Exception as e:  # noqa: BLE001 - offline / rate-limited: fall back to the local model
             print("Groq Whisper unavailable, using local:", e)
-    segments, _ = _local_model().transcribe(audio, language="en", beam_size=1, vad_filter=True)
+    segments, _ = _local_model().transcribe(audio, language="en", beam_size=1, vad_filter=True,
+                                            initial_prompt=prompt or None)
     return " ".join(s.text.strip() for s in segments).strip()
 
 

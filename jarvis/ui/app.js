@@ -385,6 +385,7 @@ function renderState(st) {
   stat("#st-cloud", st.brain.cloud.online, st.brain.cloud.configured ? st.brain.cloud.model.split("/").pop() : "No key");
   setMode(st.brain.mode);
   voiceOn = st.voice_reply; $("#voice-toggle").checked = st.voice_reply;
+  $("#convo-toggle").checked = st.conversation !== false;
   if (st.presence) {
     $("#wake-toggle").checked = st.presence.wake;
     renderWake(st.presence);
@@ -470,10 +471,11 @@ function handle(m) {
     case "audio": playAudio(m.mp3); break;
     case "listening":
       $("#mic").classList.toggle("is-live", m.on);
-      if (m.on) { stopSpeaking(); setState("listening"); caption(m.wake ? "Yes? I'm listening…" : "Listening…"); window.JarvisOrb?.ripple(COLORS.listen); if (m.wake) log("route", "Wake word <b>Hey JARVIS</b>"); }
+      if (m.on) { stopSpeaking(); setState("listening"); caption(m.wake ? "Yes? I'm listening…" : m.follow_up ? "Still listening… say “that's all” when you're done." : "Listening…"); window.JarvisOrb?.ripple(COLORS.listen); if (m.wake) log("route", "Wake word <b>Hey JARVIS</b>"); }
       else if (m.transcribing) { setState("transcribing"); window.JarvisOrb?.setLevel(0); }
       else if (!busy) { setState("idle"); window.JarvisOrb?.setLevel(0); }
       break;
+    case "conversation": if (!busy) { setState("idle"); caption("Standing by. Say “Hey JARVIS” when you need me."); } break;
     case "level": window.JarvisOrb?.setLevel(m.v); break;
     case "telemetry":
       spark("cpu", m.cpu); spark("ram", m.ram);
@@ -704,6 +706,7 @@ $("#btn-work").onclick = () => toggleDrawer("drawer-work");
 $("#scrim").onclick = () => { closeDrawer("drawer-convo"); closeDrawer("drawer-work"); };
 $$("[data-close]").forEach((b) => (b.onclick = () => closeDrawer(b.dataset.close)));
 $("#voice-toggle").onchange = (e) => setVoice(e.target.checked);
+$("#convo-toggle").onchange = (e) => send({ type: "conversation_mode", on: e.target.checked });
 $("#wake-toggle").onchange = (e) => send({ type: "wake", on: e.target.checked });
 $("#autostart-toggle").onchange = (e) => send({ type: "autostart", on: e.target.checked });
 $$("#mode-seg button").forEach((b) => (b.onclick = () => { setMode(b.dataset.mode); send({ type: "set_mode", mode: b.dataset.mode }); }));
