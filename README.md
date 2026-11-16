@@ -267,6 +267,21 @@ Everything JARVIS remembers lives **on this PC** in one file:
 
 The wake word itself always runs on the PC: nothing is recorded until you say it.
 
+### The Second Brain (Obsidian)
+
+JARVIS also keeps a **Second Brain**: an [Obsidian](https://obsidian.md) vault (`BRAIN_DIR`, default `E:\Obsidian Vaults\Second Brain`) that follows Andrej Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) pattern. Every page is a node and every `[[wikilink]]` an edge, so Obsidian's graph view shows the whole project as a connected, colour-coded map.
+
+| Layer | Folder | Who writes it |
+|---|---|---|
+| Raw sources: snapshots, articles, transcripts | `raw/` | You. Immutable: the AI only reads it |
+| The wiki: projects, components, decisions, concepts, tools, lessons, sessions | `wiki/` | The AI, kept linked and current |
+| Where any AI picks up the work | `handoff/Continue Here.md` | Rewritten at the end of each session |
+| JARVIS's memory, tasks and daily chat logs, mirrored from `data/jarvis.db` | `jarvis/` | JARVIS, automatically |
+| The schema: how *any* model should read and maintain the vault | `AGENTS.md` (+ `CLAUDE.md`) | You and the AI together |
+| Catalogue and timeline | `index.md` · `log.md` | Regenerated / appended on every write |
+
+JARVIS has three tools for it: `brain_search`, `brain_read` (both read-only) and `brain_write`. Writes stay inside `wiki/`, `handoff/` and `jarvis/`. Anything that looks like a key or password is refused, and replacing a whole page needs your approval. Because the context lives in plain Markdown rather than inside one chat app, a new model (GPT, Claude or anything else) can open `handoff/Continue Here.md` and carry on where the last one stopped. The vault is its own local git repo and is **not** part of this repository.
+
 ## 8. Project layout
 
 ```
@@ -276,11 +291,12 @@ jarvis/
   server.py          FastAPI server, security gate, hub, voice, background services
   security.py        guard rails shared by tools and agent
   config.py          settings from .env
+  brain.py           Second Brain: Obsidian vault search/read/write, index, log, lint, memory mirror
   agent/core.py      agent loop, approvals, tool scoping, rate-limit handling
   agent/reflex.py    instant-command layer with confidence scores
   llm/router.py      local/cloud routing, health, warm-up
   memory/store.py    SQLite memory
-  tools/             desktop.py · files.py · dev.py · web.py · personal.py · registry.py
+  tools/             desktop.py · files.py · dev.py · web.py · personal.py · screen.py · brain_tools.py · registry.py
   voice/             mic.py (shared stream) · wake.py · stt.py · tts.py
   ui/                index.html · style.css · app.js · orb.js · logo.svg · icons/
 scripts/make_icons.py  renders the app icon (PNG + .ico)
@@ -307,6 +323,7 @@ All in `.env` (see `.env.example`). The main settings:
 | `TTS_ENGINE` / `TTS_VOICE` | `edge` · `en-GB-RyanNeural` | `sapi` for fully offline |
 | `WAKE_WORD` / `WAKE_THRESHOLD` | `on` · `0.6` | Lower the threshold if it misses you; raise it if it fires by itself |
 | `HOTKEY_TALK` / `HOTKEY_TOGGLE` | `ctrl+alt+j` · `ctrl+alt+shift+j` | |
+| `BRAIN_DIR` | `E:\Obsidian Vaults\Second Brain` | The Obsidian Second Brain vault; brain tools switch off if it doesn't exist |
 
 ## 10. Shipping it as an .exe
 

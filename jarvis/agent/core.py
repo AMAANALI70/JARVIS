@@ -40,7 +40,7 @@ CATEGORY_HINTS = {
     "screen": r"\b(screen|click|press the|tap|button|field|form|fill|dialog|menu|tab|check ?box|tick|select|"
               r"what'?s (?:on|this|that)|this (?:error|message|window|popup|page)|on my screen|in (?:this|the) (?:app|window))",
 }
-ALWAYS_TOOLS = {"remember", "recall", "open_app", "open_url"}
+ALWAYS_TOOLS = {"remember", "recall", "open_app", "open_url", "brain_search", "brain_read", "brain_write"}
 
 
 def select_tools(text: str) -> list[str] | None:
@@ -53,7 +53,8 @@ def select_tools(text: str) -> list[str] | None:
     if re.search(r"\b(research|compare|comparison|latest|find out|look up|sources?|news|summari[sz]e|review|vs\.?|versus)\b",
                  text, re.I) and not re.search(r"\b(open|launch|start)\s+(?!-?source)\w+|\b(save|write|move|copy|"
                                               r"delete|folder|file|notepad|type)\b|[a-z]:\\", text, re.I):
-        return [t.name for t in registry.tools.values() if t.category in ("web", "memory")]
+        return [t.name for t in registry.tools.values() if t.category in ("web", "memory")
+                or t.name in ("brain_search", "brain_read", "brain_write")]
     cats = {c for c, rx in CATEGORY_HINTS.items() if re.search(rx, text, re.I)}
     if has_path:
         cats.add("files")
@@ -83,6 +84,10 @@ How you work:
 - When asked to *write something* into an app ("write whatever you think is right", "a poem about…", "an email
   to…"), compose it yourself first (it's your words they want, never the instruction itself), then open the
   app and type_text your composed text.
+- The owner's **Second Brain** (an Obsidian vault) holds projects, decisions, lessons and past sessions.
+  When they mention past work, a project, "what did we decide…" or "continue", use brain_search /
+  brain_read first (start with the page "Continue Here"). When you produce something worth keeping (a
+  decision, research findings, a plan), file it with brain_write and link related pages with [[Title]].
 - Use remember() when the user shares lasting preferences, project locations, people, or unfinished work.
   Use recall() when the user refers to something from the past you don't see in context.
 - For research / comparisons / "latest" questions: call research(question) ONCE — it reads several sources for

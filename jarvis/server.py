@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 import re
 
-from . import presence
+from . import brain, presence
 from .agent.core import Agent
 from .voice import enroll as voice_enroll
 from .voice.mic import FRAME, PREROLL_FRAMES, mic
@@ -71,6 +71,15 @@ def _wake_log(score: float, frames: int, ok: bool, how: str, heard: str) -> None
         WAKE_LOG.write_text("".join(old) + line, encoding="utf-8")
     except OSError:
         pass
+
+
+def _brain_after_reply(user: str, reply: str) -> None:
+    """Keep the Second Brain current: today's exchange log + JARVIS's memory pages (only if changed)."""
+    try:
+        brain.log_exchange(user, reply)
+        brain.sync_memory()
+    except Exception as e:  # noqa: BLE001 - the vault is a mirror; never let it break a reply
+        print("second brain:", e)
 
 
 class Hub:
@@ -314,6 +323,7 @@ class Hub:
         if gen != self.gen:            # stopped while working: say nothing more, don't keep listening
             await self.broadcast("state", await asyncio.to_thread(self.state))
             return
+        asyncio.create_task(asyncio.to_thread(_brain_after_reply, text, reply))
         if stream is not None and stream.used:
             stream.finish()            # speak the last sentence(s); most of the reply is already playing
             try:

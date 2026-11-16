@@ -19,3 +19,6 @@ data/
 .idea/
 Thumbs.db
 desktop.ini
+
+# uiautomation library log
+@AutomationLog.txt

@@ -71,6 +71,9 @@ class Settings:
     hotkey_talk: str = field(default_factory=lambda: _env("HOTKEY_TALK", "ctrl+alt+j"))
     hotkey_toggle: str = field(default_factory=lambda: _env("HOTKEY_TOGGLE", "ctrl+alt+shift+j"))
 
+    # The Second Brain: an Obsidian vault JARVIS (and any other AI) maintains. Kept off the C: drive.
+    brain_dir: Path = field(default_factory=lambda: Path(_env("BRAIN_DIR", r"E:\Obsidian Vaults\Second Brain")))
+
     host: str = field(default_factory=lambda: _env("JARVIS_HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: int(_env("JARVIS_PORT", "8765")))
 
