@@ -103,6 +103,22 @@ interface screen readers use): exact button, menu and field names, on this PC. S
 run instantly without AI; anything more ("put my address into this form") is planned by the AI using
 `look_at_screen`, `click_on` and `fill_in`.
 
+**Live pipeline.** Open **http://127.0.0.1:8765/pipeline** while JARVIS is running, or pick *Open live
+pipeline* in the Ctrl+K palette. Every request appears there as a turn flowing through a node graph:
+
+> Trigger → Wake check → Voice activity → Speech to text → Reflex → Skills → Brain router → LLM ⇄ Guard rails ⇄ Tools → Spoken line → Voice synthesis → You hear it, with the Second Brain on the side
+
+Nodes light up live, and edges carry the key numbers (transcript time, first token, tool calls, first audio).
+- **The side panel** shows the latency from *you go quiet* to *you hear JARVIS* against a 3 s target, split
+  into end of turn, speech to text, thinking, voice synthesis and playback. It also shows the spoken reply and
+  its mood, and a plain-English **cause analysis**: slowest stage, rate-limit waits, a slow tool, approval
+  waits, rejected wake words, errors.
+- **Turn Timings** has a waterfall per turn (LLM steps, rate-limit waits, every tool call) and latency history
+  across turns.
+- **Replay** plays a past turn back through the graph.
+
+Finished turns are kept in `data/trace.jsonl`, so you can still analyse a slow turn after a restart.
+
 **Everyday tools.** These answer instantly, with no AI involved:
 - maths: *"what's 15% of 2,400"*, *"1200 + 18%"*, *"sqrt 144"*
 - conversions: *"convert 5 km to miles"*, *"100 F in C"*
@@ -328,6 +344,7 @@ jarvis/
   security.py        guard rails shared by tools and agent
   config.py          settings from .env
   brain.py           Second Brain: Obsidian vault search/read/write, index, log, lint, memory mirror
+  trace.py           live pipeline tracing: every request as stages with timings (feeds /pipeline)
   agent/core.py      agent loop, approvals, tool scoping, rate-limit handling
   agent/reflex.py    instant-command layer with confidence scores
   llm/router.py      local/cloud routing, health, warm-up
@@ -338,6 +355,7 @@ jarvis/
                      brain_tools.py · skill_tools.py · registry.py
   voice/             mic.py (shared stream) · wake.py · stt.py · tts.py
   ui/                index.html · style.css · app.js · orb.js · logo.svg · icons/
+                     pipeline.html · pipeline.css · pipeline.js (the live pipeline page)
 scripts/make_icons.py  renders the app icon (PNG + .ico)
 tests/                 unit tests (stdlib unittest, offline): .venv\Scripts\python -m unittest discover -s tests
 data/                  your memory (git-ignored)

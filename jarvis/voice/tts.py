@@ -120,7 +120,7 @@ def play_local(mp3: bytes) -> None:
 async def synthesize_clean(text: str, mood: str | None = None) -> bytes | None:
     """MP3 for already-cleaned text (streaming speech). None if synthesis fails twice.
     (The online voice occasionally drops one request; without the retry JARVIS would silently skip a line.)"""
-    for timeout in (10, 8):
+    for timeout in (5, 8):   # a clip normally takes 1-3 s; a hung first request is retried quickly
         try:
             audio = await asyncio.wait_for(synthesize_edge(text, mood), timeout=timeout)
             if audio:
@@ -128,6 +128,16 @@ async def synthesize_clean(text: str, mood: str | None = None) -> bytes | None:
         except Exception:  # noqa: BLE001
             pass
     return None
+
+
+async def warm_up() -> None:
+    """The first request a fresh process makes to the online voice is slow (measured 3-6 s vs about 1 s after,
+    from DNS/TLS setup), so make it at startup instead of on the first reply."""
+    if settings.tts_engine == "edge":
+        try:
+            await asyncio.wait_for(synthesize_edge("Ready."), timeout=15)
+        except Exception:  # noqa: BLE001 - offline at startup is fine; the first reply just pays the cost
+            pass
 
 
 def streaming_supported() -> bool:

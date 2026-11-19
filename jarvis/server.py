@@ -25,8 +25,9 @@ from .voice import enroll as voice_enroll
 from .voice.mic import FRAME, PREROLL_FRAMES, mic
 from .voice.speech import SpeechStream, display_text, spoken_part
 from .voice.wake import WakeWord
-from .config import settings
+from .config import DATA_DIR, settings
 from .memory import store
+from .trace import SILENCE_TAIL, Tracer
 from .tools import registry
 from .voice import stt, tts
 
@@ -73,13 +74,16 @@ def _wake_log(score: float, frames: int, ok: bool, how: str, heard: str) -> None
         pass
 
 
-def _brain_after_reply(user: str, reply: str) -> None:
+def _brain_after_reply(user: str, reply: str, turn=None) -> None:
     """Keep the Second Brain current: today's exchange log + JARVIS's memory pages (only if changed)."""
+    hub.tracer.mark("memory", "live", turn=turn)
     try:
         brain.log_exchange(user, reply)
-        brain.sync_memory()
+        wrote = brain.sync_memory()
+        hub.tracer.mark("memory", "done", turn=turn, vault=bool(brain.root()), memory_synced=bool(wrote))
     except Exception as e:  # noqa: BLE001 - the vault is a mirror; never let it break a reply
         print("second brain:", e)
+        hub.tracer.mark("memory", "error", turn=turn, error=str(e)[:160])
 
 
 class Hub:
@@ -104,6 +108,8 @@ class Hub:
         self.wake = WakeWord(self._on_wake, threshold=prefs.get("wake_threshold", settings.wake_threshold),
                              is_muted=self.wake_muted)
         self.hotkeys = ""
+        # Live pipeline tracing for /pipeline (stages, timings, cause analysis); finished turns -> data/trace.jsonl
+        self.tracer = Tracer(lambda payload: self.emit_threadsafe("trace", payload), DATA_DIR / "trace.jsonl")
 
     # ------------------------------------------------------------ presence
     def wake_muted(self) -> bool:
@@ -132,12 +138,18 @@ class Hub:
             return
         talking = self.speaking()
         interrupting = self.busy or talking
+        wt = self.tracer.detached("wake")
+        self.tracer.mark("trigger", "done", turn=wt, how="wake word", score=round(score, 2), frames=frames,
+                         during="JARVIS talking" if talking else "JARVIS working" if self.busy else None)
         # Echo guard (measured): JARVIS's own voice saying "Jarvis" scored 0.86 on the user's voice profile,
         # so no score can be trusted while the reply being spoken contains the name or a sound-alike.
         # Its voice saying anything else never reached the wake threshold, so other wakes are safe.
         if talking and NAME_ALIKE.search(self.speaking_text()):
             _wake_log(score, frames, False, "echo guard", "(JARVIS's reply mentions its name)")
+            self.tracer.mark("verify", "error", turn=wt, how="echo guard", why="JARVIS's own reply says its name")
+            self.tracer.end("ignored: echo guard", turn=wt)
             return
+        self.tracer.mark("verify", "live", turn=wt)
         self.verifying = True
         fired_at = time.time() - 0.5     # the detector watched ~0.5 s more after the phrase before reporting
         heard, how = "", "voice profile"
@@ -154,11 +166,15 @@ class Hub:
         finally:
             self.verifying = False
         _wake_log(score, frames, ok, how, heard)
+        self.tracer.mark("verify", "done" if ok else "error", turn=wt, how=how, heard=heard[:80] or None,
+                         personal=self.wake.personal)
         if not ok:
             self.wake_rejected += 1
+            self.tracer.end("false wake", turn=wt)
             await self.broadcast("activity", {"kind": "info", "text": f"Ignored a false wake ({score:.2f}; heard “{heard[:50] or '…'}”)"})
             return
         self.wake_confirmed += 1
+        self.tracer.adopt(wt)
         if interrupting:
             await self.interrupt()
         await self.listen(after_wake=True, since=fired_at)
@@ -244,6 +260,10 @@ class Hub:
             self.wake.stop()
 
     async def broadcast(self, kind: str, data: dict) -> None:
+        try:
+            self.tracer.observe(kind, data)   # the live pipeline follows the same events the window does
+        except Exception as e:  # noqa: BLE001 - tracing must never break JARVIS
+            print("trace:", e)
         msg = json.dumps({"type": kind, **data}, default=str)
         for ws in list(self.clients):
             try:
@@ -275,21 +295,52 @@ class Hub:
             self.ui_speaking_until = max(self.ui_speaking_until, time.time()) + tts.mp3_seconds(audio) + 0.4
             await self.broadcast("audio", {"mp3": base64.b64encode(audio).decode(), "stream": True})
         else:
+            self.tracer.observe("audio", {})
+            self.tracer.heard(local=True)
             await asyncio.to_thread(tts.play_local, audio)
+
+    def _speech_queued(self, text: str) -> None:
+        """The first spoken sentence is ready and its synthesis has started (streaming speech)."""
+        self.tracer.mark("tts", "live", at="tts_start", sentence=text[:80])
+        t = self.tracer.current
+        if t is not None and "say_ready" not in t.marks:
+            self.tracer.set_mark("say_ready", time.time(), t)
 
     async def say(self, text: str) -> None:
         if not self.voice_reply:
+            self.tracer.mark("tts", "skipped", note="voice replies are off")
+            self.tracer.mark("heard", "skipped")
             return
         gen = self.gen
+        if tts.streaming_supported():
+            # Sentence by sentence, synthesised in parallel: the first sentence plays while the rest is
+            # still being made. (Measured: a two-sentence weather reply took 3.6 s to start as one clip.)
+            stream = self.stream = SpeechStream(self.play_clip, lambda: gen == self.gen, on_first=self._speech_queued)
+            stream.feed(text)              # the stream itself keeps only the <say> line
+            stream.finish()
+            try:
+                await stream.player
+            except asyncio.CancelledError:  # Stop / barge-in
+                pass
+            if self.stream is stream:
+                self.stream = None
+            if not stream.used:
+                self.tracer.mark("tts", "skipped", note="nothing to say")
+            return
         text, mood = spoken_part(text)   # only what JARVIS would say out loud, never the screen detail
         self._last_said += " " + text
+        self._speech_queued(text)
         audio = await tts.speak(text, mood)
         if not audio or gen != self.gen:
+            if not audio:
+                self.tracer.mark("tts", "error", error="voice synthesis failed (offline, or the edge service dropped it)")
             return
         if self.clients and presence.window_visible():
             self._audio_sent_at = time.time()
             await self.broadcast("audio", {"mp3": base64.b64encode(audio).decode()})
         else:  # hidden in the tray (or no window): speak through Windows directly (mutes wake while playing)
+            self.tracer.observe("audio", {})
+            self.tracer.heard(local=True)
             await asyncio.to_thread(tts.play_local, audio)
 
     async def _speech_done(self) -> None:
@@ -312,9 +363,17 @@ class Hub:
         gen = self.gen
         self.busy = True
         self._last_said = ""
+        if spoken:
+            turn = self.tracer.turn("button")
+        else:                          # typed in the window (or sent from the pipeline page)
+            turn = self.tracer.begin("typed")
+            self.tracer.mark("trigger", "done", how="typed")
+            for sid in ("verify", "record", "stt"):
+                self.tracer.mark(sid, "skipped")
+            self.tracer.set_mark("quiet", time.time())
         stream = None
         if self.voice_reply and tts.streaming_supported():
-            stream = self.stream = SpeechStream(self.play_clip, lambda: gen == self.gen)
+            stream = self.stream = SpeechStream(self.play_clip, lambda: gen == self.gen, on_first=self._speech_queued)
         try:
             await self.broadcast("user", {"text": text, "spoken": spoken})
             reply = await asyncio.to_thread(self.agent.handle, text)
@@ -322,9 +381,10 @@ class Hub:
         finally:
             self.busy = False
         if gen != self.gen:            # stopped while working: say nothing more, don't keep listening
+            self.tracer.end("stopped", turn=turn)
             await self.broadcast("state", await asyncio.to_thread(self.state))
             return
-        asyncio.create_task(asyncio.to_thread(_brain_after_reply, text, display_text(reply)))
+        asyncio.create_task(asyncio.to_thread(_brain_after_reply, text, display_text(reply), turn))
         if stream is not None and stream.used:
             stream.finish()            # speak the last sentence(s); most of the reply is already playing
             try:
@@ -337,6 +397,10 @@ class Hub:
             await self.say(reply)
         if self.stream is stream:
             self.stream = None
+        if stream is None and not self.voice_reply:
+            self.tracer.mark("tts", "skipped", turn=turn, note="voice replies are off")
+            self.tracer.mark("heard", "skipped", turn=turn)
+        self.tracer.end("answered", turn=turn)
         await self.broadcast("state", await asyncio.to_thread(self.state))
         if spoken and self.conversation and self.voice_reply and gen == self.gen:
             asyncio.create_task(self._follow_up(gen))    # conversation mode: no wake word needed for the next thing
@@ -356,6 +420,14 @@ class Hub:
         gen = self.gen
         self.listening = True
         stt.STOP.clear()
+        cur = self.tracer.current
+        if after_wake and cur is not None and cur.source == "wake" and not cur.done:
+            turn = cur                                   # the wake that was just verified
+        else:
+            turn = self.tracer.begin("follow-up" if follow_up else "button")
+            self.tracer.mark("trigger", "done", how="conversation mode (no wake word)" if follow_up else "mic button / hotkey")
+            self.tracer.mark("verify", "skipped", note="no wake word to check")
+        self.tracer.mark("record", "live", turn=turn)
         await self.broadcast("listening", {"on": True, "wake": after_wake, "follow_up": follow_up})
         t_sub = time.time()
         try:
@@ -373,15 +445,30 @@ class Hub:
                 loud = int((np.sqrt((audio[:n * 800].reshape(n, 800) ** 2).mean(axis=1)) > 0.012).sum()) if n else 0
                 if loud < 7:
                     audio = audio[:0]
+            rec_end = time.time()
+            speech_s = round(audio.size / stt.RATE, 2)
+            self.tracer.mark("record", "done", turn=turn, speech_s=speech_s, silence_tail_s=SILENCE_TAIL,
+                             heard_speech=bool(audio.size))
+            self.tracer.set_mark("rec_end", rec_end, turn)
+            self.tracer.set_mark("quiet", rec_end - (SILENCE_TAIL if audio.size else 0), turn)
             await self.broadcast("listening", {"on": False, "transcribing": bool(audio.size)})
-            text = await asyncio.to_thread(stt.transcribe, audio) if audio.size else ""
+            if audio.size:
+                self.tracer.mark("stt", "live", turn=turn)
+                text = await asyncio.to_thread(stt.transcribe, audio)
+                self.tracer.mark("stt", "done", turn=turn, at="stt_end", text=text[:140],
+                                 engine=f"{settings.stt_engine} · {'whisper-large-v3-turbo' if settings.stt_engine == 'groq' else settings.stt_model}")
+            else:
+                text = ""
+                self.tracer.mark("stt", "skipped", turn=turn, note="no speech after the wake phrase")
         except Exception as e:  # noqa: BLE001
             await self.broadcast("activity", {"kind": "error", "text": f"Voice input failed: {e}"})
+            self.tracer.mark("stt", "error", turn=turn, error=str(e)[:160])
             text = ""
         finally:
             self.listening = False
             await self.broadcast("listening", {"on": False})
         if gen != self.gen:            # Stop was pressed while listening / transcribing
+            self.tracer.end("stopped", turn=turn)
             return
         if not re.search(r"[a-z0-9]", text, re.I):
             text = ""  # Whisper renders silence as "..." — that's not a request
@@ -389,21 +476,26 @@ class Hub:
             # Drop any leftover of the wake phrase ("Jarvis", "…vis,", "hey Jarvis").
             text = re.sub(r"^\W*(?:[a-z']+[\s,]+)?j[ae]r?\s?v[iey]s(?:'s)?\b\W*", "", text, flags=re.I).strip()
             if not re.search(r"[a-z0-9]", text, re.I):  # just "Hey JARVIS": acknowledge, then listen
+                turn.outcome = "acknowledged (just the wake word)"
                 await self.broadcast("final", {"text": "Yes?", "greeting": True})
                 await self.say("Yes?")
+                self.tracer.end(turn=turn)
                 await self._speech_done()
                 if gen == self.gen:
                     await self.listen(follow_up=True)
                 return
         if follow_up and (not text or END_PHRASES.match(text)):
+            turn.text = text
             if re.search(r"thank", text, re.I):
                 await self.broadcast("final", {"text": "You're welcome.", "greeting": True})
                 await self.say("You're welcome.")
+            self.tracer.end("conversation ended" if text else "silence: conversation ended", turn=turn)
             await self.broadcast("conversation", {"on": False})
             return
         if text:
             await self.chat(text, spoken=True)
         else:
+            self.tracer.end("nothing heard", turn=turn)
             await self.broadcast("activity", {"kind": "info", "text": "I didn't catch anything."})
 
     def state(self) -> dict:
@@ -507,7 +599,7 @@ async def telemetry_service() -> None:
 async def lifespan(_: FastAPI):
     hub.loop = asyncio.get_running_loop()
     tasks = [asyncio.create_task(reminder_service()), asyncio.create_task(telemetry_service()),
-             asyncio.create_task(warm_service())]
+             asyncio.create_task(warm_service()), asyncio.create_task(tts.warm_up())]
     stt.warm_up()
     await asyncio.to_thread(ensure_ollama)
     if settings.wake_word:
@@ -555,6 +647,28 @@ async def index():
     return HTMLResponse(html, headers={"Referrer-Policy": "no-referrer"})
 
 
+@app.get("/pipeline")
+async def pipeline():
+    """Live pipeline: every turn as a node graph with timings and cause analysis (same token as the window)."""
+    html = (UI_DIR / "pipeline.html").read_text(encoding="utf-8").replace("__JARVIS_TOKEN__", SESSION_TOKEN)
+    return HTMLResponse(html, headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-cache"})
+
+
+def pipeline_info() -> dict:
+    """What each node is made of, for the node subtitles."""
+    from . import skills
+
+    return {
+        "stt": "Groq Whisper large-v3-turbo" if settings.stt_engine == "groq" else f"faster-whisper {settings.stt_model} (CPU)",
+        "tts": f"edge-tts · {settings.tts_voice}" if settings.tts_engine == "edge" else settings.tts_engine,
+        "cloud": settings.cloud.model, "local": settings.local.model, "mode": hub.agent.router.mode,
+        "wake": "openWakeWord + your voice profile" if hub.wake.personal else "openWakeWord + transcript check",
+        "wake_on": hub.wake.enabled, "silence_tail": SILENCE_TAIL, "tools": len(registry.tools),
+        "skills": len(skills.load()), "brain": hub.agent.router.status(),
+        "vault": bool(brain.root()), "target_ms": 3000,
+    }
+
+
 def _local_call(request: Request) -> bool:
     return request.headers.get(LOCAL_HEADER) == "1" or request.headers.get("x-jarvis-token") == SESSION_TOKEN
 
@@ -592,6 +706,8 @@ async def ws_endpoint(ws: WebSocket):
     await ws.send_text(json.dumps({"type": "state", **(await asyncio.to_thread(hub.state))}, default=str))
     history = await asyncio.to_thread(store.recent_messages, 40)  # chat history survives restarts
     await ws.send_text(json.dumps({"type": "history", "messages": history}, default=str))
+    await ws.send_text(json.dumps({"type": "trace_history", "turns": await asyncio.to_thread(hub.tracer.snapshot),
+                                   "info": pipeline_info()}, default=str))
     try:
         while True:
             msg = json.loads(await ws.receive_text())
@@ -631,6 +747,8 @@ async def ws_endpoint(ws: WebSocket):
                 # The page reports how long its audio is; never trust it for more than that (+ margin, max 90 s).
                 secs = min(float(msg.get("seconds") or 30), 90.0)
                 hub.ui_speaking_until = time.time() + secs + 1.5 if msg.get("on") else 0.0
+                if msg.get("on"):
+                    hub.tracer.heard()           # the moment the owner actually starts hearing the reply
             elif kind == "greet":
                 asyncio.create_task(greet(ws))
     except WebSocketDisconnect:

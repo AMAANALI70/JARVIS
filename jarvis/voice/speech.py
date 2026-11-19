@@ -50,9 +50,11 @@ def _partial_suffix(s: str, token: str) -> int:
 
 
 class SpeechStream:
-    def __init__(self, play: Callable[[bytes, str], Awaitable[None]], is_current: Callable[[], bool]):
+    def __init__(self, play: Callable[[bytes, str], Awaitable[None]], is_current: Callable[[], bool],
+                 on_first: Callable[[str], None] | None = None):
         self._play = play                      # plays (or sends) one clip; awaited in order
         self._is_current = is_current          # False once Stop/interrupt made this reply obsolete
+        self._on_first = on_first              # told when the first sentence starts synthesising (tracing)
         self.buf = ""
         self.in_code = False
         self.spoken_chars = 0
@@ -163,6 +165,11 @@ class SpeechStream:
             self.truncated = True
             text = "The rest is on screen."
         self.spoken_chars += len(text)
+        if not self.used and self._on_first:
+            try:
+                self._on_first(text)
+            except Exception:  # noqa: BLE001 - tracing must never stop speech
+                pass
         self.used = True
         self.text_spoken += " " + text
         # Synthesis starts now, in parallel with whatever is playing; playback stays in order.

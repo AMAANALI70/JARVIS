@@ -627,6 +627,7 @@ function paletteActions() {
     { group: "Actions", label: "Open workspace", hint: "Ctrl ]", run: () => openDrawer("drawer-work") },
     { group: "Actions", label: voiceOn ? "Mute spoken replies" : "Turn on spoken replies", run: () => setVoice(!voiceOn) },
     { group: "Actions", label: "Stop current task", hint: "Esc", run: cancel },
+    { group: "Actions", label: "Open live pipeline (how each request flows, timings, causes)", hint: "/pipeline", run: () => window.open("/pipeline", "_blank") },
     { group: "Presence", label: pr.wake ? "Stop listening for “Hey JARVIS”" : "Listen for “Hey JARVIS”", run: () => send({ type: "wake", on: !pr.wake }) },
     { group: "Presence", label: pr.autostart ? "Don't launch at login" : "Launch at login", run: () => send({ type: "autostart", on: !pr.autostart }) },
     ...["auto", "local", "cloud"].filter((m) => m !== mode).map((m) => ({ group: "Routing", label: { auto: "Switch to Auto", local: "Switch to Private (local only)", cloud: "Switch to Cloud" }[m], run: () => { setMode(m); send({ type: "set_mode", mode: m }); } })),

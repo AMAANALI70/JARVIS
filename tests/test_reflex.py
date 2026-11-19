@@ -39,6 +39,11 @@ class UtilityReflex(unittest.TestCase):
         self.assertEqual(reflex.decide("search the web for python 3.14 release notes").steps[0].args["url"],
                          "python 3.14 release notes")
 
+    def test_two_questions_are_not_one_weather_command(self):
+        # found by the live pipeline: the city came out as "hubli, and how many days until christmas"
+        self.assertNotEqual(intent("What's the weather in Hubli, and how many days until Christmas?"), "weather")
+        self.assertEqual(intent("what's the weather in Hubli"), "weather")
+
     def test_leaves_the_rest_to_the_model(self):
         for text in ("remind me in 5 minutes to stretch", "what's the EMI on 5 lakh at 9% for 3 years",
                      "tell me about the 2 towers", "is 5 km a long run", "convert this file to pdf"):

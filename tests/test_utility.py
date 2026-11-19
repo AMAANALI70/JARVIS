@@ -101,10 +101,15 @@ class WebAndWeather(unittest.TestCase):
                 {"name": "Hubballi", "admin1": "Karnataka", "country": "India", "population": 943788},
                 {"name": "Hubli", "admin1": "Bern", "country": "Switzerland"}]
         fake = mock.Mock(json=lambda: {"results": hits})
-        with mock.patch.object(utility.httpx, "get", return_value=fake):
+        utility._GEO_CACHE.clear()
+        with mock.patch.object(utility.httpx, "get", return_value=fake) as get:
             self.assertEqual(utility._geocode("Hubli")["name"], "Hubballi")
             self.assertEqual(utility._geocode("Hubli, India")["name"], "Hubballi")
             self.assertEqual(utility._geocode("Hubli, Switzerland")["country"], "Switzerland")
+            calls = get.call_count
+            utility._geocode("hubli,  india")          # same place again: answered from the cache
+            self.assertEqual(get.call_count, calls)
+        utility._GEO_CACHE.clear()
 
     def test_ads_are_filtered(self):
         from jarvis.tools.web import AD_URL

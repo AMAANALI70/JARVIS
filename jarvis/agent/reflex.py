@@ -143,7 +143,8 @@ def _utility_reflex(t: str) -> Decision | None:
     # weather
     m = re.fullmatch(r"(?:what(?:'s| is) the |how(?:'s| is) the )?weather(?: like)?(?: (?:in|at|for) ([a-z][a-z .,'-]+?))?"
                      r"(?: today| now| right now)?", low)
-    if m and (m.group(1) or utility.settings.home_city):
+    # (not "weather in Hubli, and how many days until…": a second question is a job for the model)
+    if m and (m.group(1) or utility.settings.home_city) and not re.search(r"\b(and|then|also|but|plus)\b|\?.", low):
         return Decision("weather", 0.95, [Step("weather", {"place": (m.group(1) or "").strip()})], "")
     # plain maths: digits, operators and maths words only ("what's 15% of 240", "2^10", "sqrt 144")
     if re.search(r"\d", low) and not re.search(r"[a-z]{2,}", MATH_WORDS.sub(" ", low)):

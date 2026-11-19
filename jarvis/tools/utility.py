@@ -299,7 +299,20 @@ WMO = {0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast", 45:
        96: "thunderstorm with hail", 99: "thunderstorm with heavy hail"}
 
 
+_GEO_CACHE: dict[str, dict] = {}   # a city doesn't move: one network round-trip saved on every repeat ask
+
+
 def _geocode(place: str) -> dict | None:
+    key = re.sub(r"\s+", " ", place.strip().lower())
+    if key in _GEO_CACHE:
+        return _GEO_CACHE[key]
+    hit = _geocode_fetch(place)
+    if hit:
+        _GEO_CACHE[key] = hit
+    return hit
+
+
+def _geocode_fetch(place: str) -> dict | None:
     name, _, region = place.partition(",")
     r = httpx.get("https://geocoding-api.open-meteo.com/v1/search",
                   params={"name": name.strip(), "count": 5, "language": "en", "format": "json"}, timeout=10)
