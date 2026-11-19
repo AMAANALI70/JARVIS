@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from .. import skills
 from ..config import settings
 from ..llm.router import ACTION_HINTS, Brain, Router
 from ..memory import store
@@ -26,6 +27,7 @@ LOCAL_TOOLS = [
     "set_reminder", "list_reminders", "daily_briefing", "system_status", "open_app", "open_url",
     "type_text", "press_keys", "window_action", "list_directory", "create_folder", "read_file",
     "write_file", "move_or_rename", "research", "web_search", "run_command",
+    "calculate", "convert_units", "date_calc", "weather", "notepad_write", "notepad_read",
 ]
 
 # Cloud requests only carry the tool groups the request needs (keeps each step well under
@@ -39,8 +41,14 @@ CATEGORY_HINTS = {
     "system": r"\b(cpu|ram|memory usage|battery|disk|system|status|time|date)",
     "screen": r"\b(screen|click|press the|tap|button|field|form|fill|dialog|menu|tab|check ?box|tick|select|"
               r"what'?s (?:on|this|that)|this (?:error|message|window|popup|page)|on my screen|in (?:this|the) (?:app|window))",
+    "utility": r"(\b(calculat|comput|math|sum|total|plus|minus|times|divided|multipl|percent|average|sqrt|square root|"
+               r"convert|km|miles?|kg|lbs?|pounds?|celsius|fahrenheit|gb|mb|days? (?:until|till|since|from)|"
+               r"how (?:many|much)|weather|temperature|forecast|rain|umbrella|notepad|note ?pad|jot|emi|loan|interest|"
+               r"split|bill|tip|gst|tax|budget)|\d\s*[-+*/x^%]\s*\d|\d\s*%)",
+    "skills": r"\b(skills?|learn (?:this|that|how)|whenever i say|from now on when)\b",
 }
-ALWAYS_TOOLS = {"remember", "recall", "open_app", "open_url", "brain_search", "brain_read", "brain_write"}
+ALWAYS_TOOLS = {"remember", "recall", "open_app", "open_url", "brain_search", "brain_read", "brain_write",
+                "calculate", "use_skill"}
 
 
 def select_tools(text: str) -> list[str] | None:
@@ -54,10 +62,12 @@ def select_tools(text: str) -> list[str] | None:
                  text, re.I) and not re.search(r"\b(open|launch|start)\s+(?!-?source)\w+|\b(save|write|move|copy|"
                                               r"delete|folder|file|notepad|type)\b|[a-z]:\\", text, re.I):
         return [t.name for t in registry.tools.values() if t.category in ("web", "memory")
-                or t.name in ("brain_search", "brain_read", "brain_write")]
+                or t.name in ("brain_search", "brain_read", "brain_write", "calculate", "use_skill")]
     cats = {c for c, rx in CATEGORY_HINTS.items() if re.search(rx, text, re.I)}
     if has_path:
         cats.add("files")
+    if "utility" in cats and not has_path and re.search(r"note ?pad", text, re.I) and not re.search(r"\b(files?|folders?|director\w*)\b", text, re.I):
+        cats.discard("files")  # "write X in Notepad" is notepad_write; the file tools would only cost tokens
     if not cats:
         cats = {"system"}  # plain conversation: memory, launchers and status are enough
     if cats & {"dev"}:
@@ -83,7 +93,10 @@ How you work:
   changes. Never operate JARVIS's own window, and never handle passwords: the user types those.
 - When asked to *write something* into an app ("write whatever you think is right", "a poem about…", "an email
   to…"), compose it yourself first (it's your words they want, never the instruction itself), then open the
-  app and type_text your composed text.
+  app and type_text your composed text. For Notepad specifically, use notepad_write: it saves a .txt note and
+  opens it, which is faster and more reliable than typing.
+- Never do arithmetic in your head: every number you state that needs working out comes from calculate (and
+  convert_units / date_calc for units and dates). Use weather for weather questions.
 - The owner's **Second Brain** (an Obsidian vault) holds projects, decisions, lessons and past sessions.
   When they mention past work, a project, "what did we decide…" or "continue", use brain_search /
   brain_read first (start with the page "Continue Here"). When you produce something worth keeping (a
@@ -101,7 +114,9 @@ Environment: {os}. Home folder: {home}. Today is {now}; the exact time is attach
 {memory}"""
 
 
-def build_system_prompt() -> str:
+def build_system_prompt(skill: "skills.Skill | None" = None, catalogue: bool = False) -> str:
+    """The persona + what JARVIS remembers. `catalogue` lists every skill in one line each (cloud only: the
+    small local model does better with less); an active `skill` adds its steps for this request."""
     facts = store.facts(60)
     tasks = store.tasks()[:15]
     reminders = store.pending_reminders()[:8]
@@ -112,6 +127,10 @@ def build_system_prompt() -> str:
         parts.append("Open tasks:\n" + "\n".join(f"- #{t['id']} {t['title']}" + (f" (due {t['due']})" if t['due'] else "") for t in tasks))
     if reminders:
         parts.append("Upcoming reminders:\n" + "\n".join(f"- {r['due']}: {r['text']}" for r in reminders))
+    if catalogue and (cat := skills.catalogue()):
+        parts.append("Skills (playbooks; load one with use_skill(name) when a request fits it):\n" + cat)
+    if skill:
+        parts.append(skills.prompt_block(skill))
     return PERSONA.format(
         user=settings.user_name,
         os=f"{platform.system()} {platform.release()}",
@@ -292,11 +311,15 @@ class Agent:
         return self._finish(msg)
 
     def _loop(self, brain: Brain, brains: list[Brain]) -> str:
-        if brain is self.router.local:
-            tools = registry.schemas(LOCAL_TOOLS)
-        else:
-            picked = select_tools(self.history[-1]["content"] if self.history else "")
-            tools = registry.schemas(picked)
+        request = self.history[-1]["content"] if self.history else ""
+        local = brain is self.router.local
+        skill = skills.match(request)
+        names = list(LOCAL_TOOLS) if local else select_tools(request)
+        if skill:  # the skill's own tools come into scope with it
+            names = list(dict.fromkeys([*names, *(t for t in skill.tools if t in registry.tools)]))
+            self.emit("activity", {"kind": "info", "text": f"Using skill: {skill.name}"})
+        tools = registry.schemas(names)
+        if not local:
             self.emit("activity", {"kind": "info", "text": f"{len(tools)} tools in scope"})
         self.emit("brain", {"label": brain.label, "where": brain.provider.name})
         # Working copy: history + this turn's tool traffic (tool traffic isn't kept long-term).
@@ -306,7 +329,8 @@ class Agent:
         # Older replies only need their gist as context; long ones (research tables) are cut to the opening.
         past = [dict(m, content=(m["content"][:400] + " …") if len(m.get("content") or "") > 450 else m["content"])
                 for m in self.history[-window:-1]]
-        messages = [{"role": "system", "content": build_system_prompt()}, *past, dict(self.history[-1])]
+        messages = [{"role": "system", "content": build_system_prompt(skill, catalogue=not local)}, *past,
+                    dict(self.history[-1])]
         last = dict(messages[-1])
         last["content"] = (f"{last['content']}\n\n[local time {datetime.now():%H:%M} · this is the current request; "
                            "earlier messages are context and were already handled — do not repeat their actions]")
@@ -488,6 +512,7 @@ class Agent:
     def _with_sources(self, text: str) -> str:
         """Research answers must have clickable sources. Models often write [1] or [title][2] without
         the URL, so append the real links from the research digest when the answer lacks them."""
+        text = re.sub(r"\s?【[^】]{0,40}】", "", text)  # some models emit 【1】-style markers despite the prompt
         if not self._sources or re.search(r"\]\(https?://", text):
             return text
         lines = [f"{n}. [{title[:80]}]({url})" for n, title, url in self._sources]

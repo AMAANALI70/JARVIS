@@ -99,6 +99,62 @@ def _screen_match(target: str) -> float:
         return 0.0
 
 
+MATH_WORDS = re.compile(
+    r"\b(?:what'?s|what is|whats|calculate|compute|evaluate|work out|solve|how much is|tell me|plus|minus|times|"
+    r"multiplied|divided|by|into|of|percent|per|cent|squared|cubed|square|cube|root|sqrt|cbrt|sin|cos|tan|asin|"
+    r"acos|atan|log|log10|log2|ln|exp|abs|round|floor|ceil|factorial|pi|tau|mod|modulo|to|the|power|raised|"
+    r"equals|is|equal)\b", re.I)
+
+
+def _utility_reflex(t: str) -> Decision | None:
+    """Maths, unit conversion, day counts, weather and 'write X in Notepad': exact tools, no model needed.
+    Runs before the compound-sentence check, because '1,000 + 5' or 'milk, eggs and bread' aren't compound."""
+    from ..tools import utility
+
+    low = t.lower()
+    # write / note something in Notepad (dictation only; "a poem in notepad" is a writing job for the model)
+    m = re.fullmatch(r"(?:write|type|put|note(?: down)?|jot(?: down)?|save)\s+(.+?)\s+(?:in|into|on|to)\s+"
+                     r"(?:a\s+)?(?:new\s+)?(?:notepad|note ?pad)(?:\s+(?:file|note))?", t, re.I | re.S)
+    if m:
+        kind, body = dictation_or_compose(m.group(1))
+        if kind == "compose":
+            return None
+        title = " ".join(re.sub(r"[^\w\s'-]", " ", body).split()[:6])
+        return Decision("notepad_write", 0.95, [Step("notepad_write", {"text": body, "title": title})],
+                        "Done, it's in Notepad.")
+    # unit conversion: "convert 5 km to miles", "100 f in c", "what is 70 kg in pounds"
+    m = re.fullmatch(r"(?:convert\s+|what(?:'s| is)\s+|how (?:many|much) is\s+)?(-?[\d.,]+)\s*(°?\s*[a-z][a-z/ ²³0-9]*?)\s+"
+                     r"(?:to|in|into)\s+(°?\s*[a-z][a-z/ ²³0-9]*?)", low)
+    if m:
+        try:
+            args = {"value": float(m.group(1).replace(",", "")), "from_unit": m.group(2).strip(), "to_unit": m.group(3).strip()}
+        except ValueError:
+            args = None
+        if args and not utility.convert_units(**args).startswith("ERROR"):
+            return Decision("convert", 0.95, [Step("convert_units", args)], "")
+    # days until / since
+    m = re.fullmatch(r"how many days (?:until|till|to|before|left (?:until|till|for)|are left (?:until|till|for))\s+(.+)", low)
+    if m:
+        try:
+            utility.parse_date(m.group(1), future=True)
+            return Decision("date_calc", 0.95, [Step("date_calc", {"end": m.group(1)})], "")
+        except ValueError:
+            return None
+    # weather
+    m = re.fullmatch(r"(?:what(?:'s| is) the |how(?:'s| is) the )?weather(?: like)?(?: (?:in|at|for) ([a-z][a-z .,'-]+?))?"
+                     r"(?: today| now| right now)?", low)
+    if m and (m.group(1) or utility.settings.home_city):
+        return Decision("weather", 0.95, [Step("weather", {"place": (m.group(1) or "").strip()})], "")
+    # plain maths: digits, operators and maths words only ("what's 15% of 240", "2^10", "sqrt 144")
+    if re.search(r"\d", low) and not re.search(r"[a-z]{2,}", MATH_WORDS.sub(" ", low)):
+        try:
+            utility.evaluate(t)
+        except ValueError:
+            return None
+        return Decision("calculate", 0.97, [Step("calculate", {"expression": t})], "")
+    return None
+
+
 def decide(text: str) -> Decision | None:
     """Return a confident Decision, or None to hand the request to the LLM."""
     from ..tools.desktop import find_window_scored, resolve_app
@@ -107,6 +163,9 @@ def decide(text: str) -> Decision | None:
     low = t.lower()
     if not t or len(t) > 300:
         return None
+    quick = _utility_reflex(t)
+    if quick:
+        return quick
     cands: list[Decision] = []
 
     # open X and type Y   (the one compound command worth a reflex)
@@ -181,9 +240,16 @@ def decide(text: str) -> Decision | None:
             cands.append(Decision("click_on", conf, [Step("click_on", {"target": m.group(1)})], f"Clicked {m.group(1)}."))
 
     # web search
-    m = re.fullmatch(r"(?:google|search (?:google |the web )?for|search|look up)\s+(.+)", t, re.I)
+    # "google X" opens a browser search; a *question* ("search the web: what is …?") is for the model to
+    # answer with web_search, not a browser tab.
+    m = re.fullmatch(r"(?:google|search|look up)(?:\s+(?:google|the web|the internet|online|on google|on the web))?"
+                     r"(?:\s+for)?\s*:?\s*(.+)", t, re.I)
     if m and not cands:
-        cands.append(Decision("web_search_open", 0.85, [Step("open_url", {"url": m.group(1)})], f"Searching for {m.group(1)}."))
+        q = m.group(1).strip()
+        question = bool(re.match(r"(?:what|who|whom|whose|when|where|why|how|which|is|are|was|were|does|do|did|can|"
+                                 r"could|should|will|would)\b", q, re.I)) or text.strip().endswith("?")
+        if not question:
+            cands.append(Decision("web_search_open", 0.85, [Step("open_url", {"url": q})], f"Searching for {q}."))
 
     # quick info
     if re.fullmatch(r"(?:what(?:'s| is) the time|what time is it|time|tell me the time)", low):
@@ -225,6 +291,13 @@ def summarize(decision: Decision, results: list[str]) -> str:
 
         s = json.loads(results[0])
         return f"CPU at {s['cpu_percent']:.0f} percent, memory at {s['memory_percent']:.0f} percent, battery {s['battery']}."
+    if decision.intent == "calculate" and results and " = " in results[0] and not results[0].startswith("ERROR"):
+        from ..tools.utility import _LEAD
+
+        asked = _LEAD.sub("", decision.steps[0].args["expression"]).strip().rstrip("?= ")
+        return f"{asked} = {results[0].rsplit(' = ', 1)[1]}"
+    if decision.intent == "weather" and results and not results[0].startswith("ERROR"):
+        return " ".join(results[0].splitlines()[:2])  # now + today; the full 3 days are in the tool card
     if decision.intent == "list_tasks" and results:
         import json
 

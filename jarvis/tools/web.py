@@ -13,6 +13,8 @@ CURRENT_REQUEST: dict = {}
 # Free search backends fail independently and intermittently (measured here: each one 0-2 of 3 queries),
 # so try several in turn and stop at the first that answers.
 BACKENDS = ("auto", "yandex", "bing", "google")
+# Sponsored results some engines mix in: tracking redirects, not real pages.
+AD_URL = re.compile(r"bing\.com/aclick|duckduckgo\.com/y\.js|googleadservices\.com|doubleclick\.net|/aclk\?", re.I)
 
 
 def web_hits(query: str, n: int = 8, news: bool = False) -> list[dict]:
@@ -23,7 +25,8 @@ def web_hits(query: str, n: int = 8, news: bool = False) -> list[dict]:
         try:
             with DDGS() as d:
                 fn = d.news if news else d.text
-                hits = list(fn(query, max_results=n, backend=backend))
+                hits = [h for h in fn(query, max_results=n, backend=backend)
+                        if not AD_URL.search(h.get("href") or h.get("url") or "")]
             if hits:
                 return hits
         except Exception as e:  # noqa: BLE001 - "No results found" / throttled: try the next engine

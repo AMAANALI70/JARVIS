@@ -97,6 +97,36 @@ interface screen readers use): exact button, menu and field names, on this PC. S
 run instantly without AI; anything more ("put my address into this form") is planned by the AI using
 `look_at_screen`, `click_on` and `fill_in`.
 
+**Everyday tools.** These answer instantly, with no AI involved:
+- maths: *"what's 15% of 2,400"*, *"1200 + 18%"*, *"sqrt 144"*
+- conversions: *"convert 5 km to miles"*, *"100 F in C"*
+- dates: *"how many days until Christmas"*
+- weather: *"weather in Hubli"*
+- Notepad: *"write milk, eggs and bread in notepad"*
+
+Anything bigger goes to the AI, which must use the calculator for every number it states, so it never does
+mental maths. Examples: *"what's the EMI on 5 lakh at 9% for 3 years"*, *"write a haiku in notepad"*,
+*"read my shopping list note"*. Notes are plain `.txt` files in `Documents\JARVIS Notes` (`NOTES_DIR`). They are
+never overwritten without asking. A *question* such as *"search the web: what's the latest Python?"* is
+researched and answered with sources, while *"google X"* opens a browser search.
+
+**Skills.** A skill is a short Markdown playbook that JARVIS follows for a kind of job, like Claude's SKILL.md
+files. When you say one of its trigger phrases, its steps and tools load for that request. Seven are built in:
+
+| Skill | Say something like |
+|---|---|
+| Morning Briefing | "good morning", "plan my day" |
+| Notepad Writer | "write a cover letter in notepad" |
+| Quick Maths | "split the bill", "EMI", "GST", "convert" |
+| Web Research | "research…", "compare…", "pros and cons" |
+| Continue Work | "where did we leave off?" (reads the Second Brain) |
+| Save Session | "save progress", "wrap up" (writes the Second Brain) |
+| Fix Error | "I'm getting this error…" |
+
+Add your own as `.md` files in the vault's `skills/` folder (format in `skills/README.md` there), or say
+*"learn a skill: whenever I say X, do Y"*. JARVIS drafts the skill and asks you to approve it. Only you can add
+skills: the AI's own writes can't reach that folder, so a web page can never plant one.
+
 The screen: the **orb** (centre) shows state and reacts to voices. The **headline** is the reply's first sentence, with the full answer formatted beneath it. The words light up as JARVIS speaks. The **Dynamic Island** (top) shows what's running right now. **Conversation** (left) holds the full history, including past days. **Workspace** (right) holds activity, tasks, reminders, memory, and system settings.
 
 Try: *"Give me my briefing"* · *"Remind me in 20 minutes to stretch"* · *"Preview how you'd organize my Downloads"* · *"Research X and summarize with sources"* · *"Remember my portfolio is at D:\code\portfolio"* → later *"open my portfolio in VS Code and run it"*.
@@ -296,10 +326,14 @@ jarvis/
   agent/reflex.py    instant-command layer with confidence scores
   llm/router.py      local/cloud routing, health, warm-up
   memory/store.py    SQLite memory
-  tools/             desktop.py · files.py · dev.py · web.py · personal.py · screen.py · brain_tools.py · registry.py
+  skills.py          skill loader: trigger matching, catalogue, user skills from the vault
+  skills/            built-in skills (Markdown playbooks)
+  tools/             desktop.py · files.py · dev.py · web.py · personal.py · screen.py · utility.py ·
+                     brain_tools.py · skill_tools.py · registry.py
   voice/             mic.py (shared stream) · wake.py · stt.py · tts.py
   ui/                index.html · style.css · app.js · orb.js · logo.svg · icons/
 scripts/make_icons.py  renders the app icon (PNG + .ico)
+tests/                 unit tests (stdlib unittest, offline): .venv\Scripts\python -m unittest discover -s tests
 data/                  your memory (git-ignored)
 ```
 
@@ -324,6 +358,8 @@ All in `.env` (see `.env.example`). The main settings:
 | `WAKE_WORD` / `WAKE_THRESHOLD` | `on` · `0.6` | Lower the threshold if it misses you; raise it if it fires by itself |
 | `HOTKEY_TALK` / `HOTKEY_TOGGLE` | `ctrl+alt+j` · `ctrl+alt+shift+j` | |
 | `BRAIN_DIR` | `E:\Obsidian Vaults\Second Brain` | The Obsidian Second Brain vault; brain tools switch off if it doesn't exist |
+| `HOME_CITY` | *(empty)* | Default city for weather and the morning briefing, e.g. `Hubli, India` |
+| `NOTES_DIR` | `Documents\JARVIS Notes` | Where Notepad notes are saved as `.txt` |
 
 ## 10. Shipping it as an .exe
 

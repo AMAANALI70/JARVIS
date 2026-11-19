@@ -89,5 +89,6 @@ DANGEROUS_KEYS = [{"win", "r"}, {"win", "x"}, {"alt", "f4"}, {"ctrl", "shift", "
 READ_ONLY_TOOLS = {"list_directory", "read_file", "search_files", "project_overview", "check_job", "web_search", "research",
                    "read_webpage", "recall", "search_notes", "list_tasks", "list_reminders", "daily_briefing",
                    "system_status", "list_windows", "list_installed_apps", "take_screenshot", "look_at_screen",
-                   "brain_search", "brain_read"}
+                   "brain_search", "brain_read", "calculate", "convert_units", "date_calc", "weather",
+                   "notepad_read", "list_skills", "use_skill"}
 UNTRUSTED_SOURCES = {"web_search", "read_webpage", "research"}

@@ -128,6 +128,7 @@ def rebuild_index() -> int:
         return [f"- [[{p.relative_to(base).with_suffix('').as_posix()}|{p.stem}]]" for p in (files[:limit] if limit else files)]
     for title, entries in (("Raw sources (immutable)", rel_links("raw")),
                            ("JARVIS notes", rel_links("jarvis/notes")),
+                           ("Skills (playbooks JARVIS follows; only you edit these)", rel_links("skills")),
                            ("Recent JARVIS daily logs", rel_links("jarvis/daily", newest_first=True, limit=14))):
         if entries:
             lines += [f"## {title}", *entries, ""]

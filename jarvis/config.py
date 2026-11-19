@@ -74,6 +74,10 @@ class Settings:
     # The Second Brain: an Obsidian vault JARVIS (and any other AI) maintains. Kept off the C: drive.
     brain_dir: Path = field(default_factory=lambda: Path(_env("BRAIN_DIR", r"E:\Obsidian Vaults\Second Brain")))
 
+    # Utility tools: where Notepad notes are saved (plain .txt), and the default city for weather.
+    notes_dir: Path = field(default_factory=lambda: Path(_env("NOTES_DIR", str(Path.home() / "Documents" / "JARVIS Notes"))))
+    home_city: str = field(default_factory=lambda: _env("HOME_CITY", ""))
+
     host: str = field(default_factory=lambda: _env("JARVIS_HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: int(_env("JARVIS_PORT", "8765")))
 
