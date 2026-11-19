@@ -9,7 +9,26 @@ import threading
 from ..config import settings
 
 
+# Tone of voice: the model tags what it says with a mood (<say mood="cheerful">), and the neural voice shifts
+# its pace and pitch a little to match. Small steps on purpose: a person's tone changes, their voice doesn't.
+MOODS = {
+    "neutral": ("+5%", "+0Hz"),
+    "calm": ("+0%", "-1Hz"),
+    "cheerful": ("+9%", "+3Hz"),
+    "playful": ("+9%", "+4Hz"),
+    "excited": ("+13%", "+5Hz"),
+    "serious": ("-2%", "-3Hz"),
+    "sympathetic": ("-6%", "-4Hz"),
+    "apologetic": ("-5%", "-3Hz"),
+}
+
+
+def prosody(mood: str | None) -> tuple[str, str]:
+    return MOODS.get((mood or "neutral").lower(), MOODS["neutral"])
+
+
 def clean_for_speech(text: str) -> str:
+    text = re.sub(r"</?say\b[^>]*>", " ", text, flags=re.I)  # the voice/screen marker is never read out
     text = re.sub(r"```.*?```", " I've put the code on screen. ", text, flags=re.S)
     # The neural voice spells "J.A.R.V.I.S." letter by letter; it should say the name.
     text = re.sub(r"\bJ\.\s?A\.\s?R\.\s?V\.\s?I\.\s?S\b\.?|\bJARVIS\b", "Jarvis", text)
@@ -21,11 +40,12 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()[:1200]
 
 
-async def synthesize_edge(text: str) -> bytes:
+async def synthesize_edge(text: str, mood: str | None = None) -> bytes:
     import edge_tts
 
     audio = bytearray()
-    comm = edge_tts.Communicate(text, settings.tts_voice, rate="+5%")
+    rate, pitch = prosody(mood)
+    comm = edge_tts.Communicate(text, settings.tts_voice, rate=rate, pitch=pitch)
     async for chunk in comm.stream():
         if chunk["type"] == "audio":
             audio.extend(chunk["data"])
@@ -97,12 +117,17 @@ def play_local(mp3: bytes) -> None:
             pass
 
 
-async def synthesize_clean(text: str) -> bytes | None:
-    """MP3 for already-cleaned text (streaming speech). None if synthesis fails."""
-    try:
-        return await asyncio.wait_for(synthesize_edge(text), timeout=12)
-    except Exception:  # noqa: BLE001
-        return None
+async def synthesize_clean(text: str, mood: str | None = None) -> bytes | None:
+    """MP3 for already-cleaned text (streaming speech). None if synthesis fails twice.
+    (The online voice occasionally drops one request; without the retry JARVIS would silently skip a line.)"""
+    for timeout in (10, 8):
+        try:
+            audio = await asyncio.wait_for(synthesize_edge(text, mood), timeout=timeout)
+            if audio:
+                return audio
+        except Exception:  # noqa: BLE001
+            pass
+    return None
 
 
 def streaming_supported() -> bool:
@@ -115,14 +140,14 @@ def mp3_seconds(mp3: bytes) -> float:
     return len(mp3) / 6000
 
 
-async def speak(text: str) -> bytes | None:
+async def speak(text: str, mood: str | None = None) -> bytes | None:
     """Returns MP3 bytes for the UI to play (edge), or None when spoken locally / disabled."""
     text = clean_for_speech(text)
     if not text or settings.tts_engine == "off":
         return None
     if settings.tts_engine == "edge":
         try:
-            return await asyncio.wait_for(synthesize_edge(text), timeout=15)
+            return await asyncio.wait_for(synthesize_edge(text, mood), timeout=15)
         except Exception:
             pass  # offline or blocked -> fall back to the local voice
     speak_sapi(text)

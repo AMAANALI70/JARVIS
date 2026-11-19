@@ -4,8 +4,11 @@ Before, JARVIS waited for the whole answer, then synthesised all of it, then spo
 silence on every reply. Now each finished sentence is synthesised as soon as it exists (in parallel),
 and clips are played strictly in order, so speech starts after the first sentence.
 
-Only prose is spoken: code blocks, tables, rules and links are skipped, and speech stops after about a
-paragraph ("The rest is on screen") so a research report is never read out in full.
+Voice and screen are separate. A reply normally opens with what JARVIS would actually *say* out loud,
+inside <say mood="…">…</say>: conversational, in its own words. The exact figures, lists and links follow
+for the screen only. Only the <say> part is spoken, in the tone its mood asks for. A reply without the
+tags (an error message, the small local model forgetting) falls back to speaking the prose: code blocks,
+tables, rules and links are skipped, and speech stops after about a paragraph ("The rest is on screen").
 """
 from __future__ import annotations
 
@@ -17,6 +20,33 @@ from . import tts
 
 MAX_SPOKEN_CHARS = 650          # about 35-40 seconds of speech
 SENTENCE_END = re.compile(r"^(.{12,}?[.!?…])[\"”')\]]*\s+(?=[A-Z0-9\"“'(])", re.S)
+SAY_OPEN = re.compile(r"<say\b(?:\s+mood\s*=\s*[\"']?([a-z]+)[\"']?)?[^>]*>", re.I)
+SAY_CLOSE = "</say>"
+SAY_BLOCK = re.compile(r"\s*<say\b(?:\s+mood\s*=\s*[\"']?([a-z]+)[\"']?)?[^>]*>(.*?)(?:</say>|$)", re.I | re.S)
+
+
+def spoken_part(reply: str) -> tuple[str, str | None]:
+    """(what to say, mood) for a finished reply: the <say> block if it has one, else the whole reply."""
+    m = SAY_BLOCK.match(reply)
+    if m and m.group(2).strip():
+        return m.group(2).strip(), (m.group(1) or "").lower() or None
+    return reply, None
+
+
+def display_text(reply: str) -> str:
+    """The reply as shown/logged: tags gone, the spoken line kept as the opening sentence."""
+    t = re.sub(r"<say\b[^>]*>\s*", "", reply, flags=re.I)
+    t = re.sub(r"\s*</say>[ \t]*\n?", "\n\n", t, count=1, flags=re.I)
+    return re.sub(r"</?say\b[^>]*>", "", t, flags=re.I).strip()
+
+
+def _partial_suffix(s: str, token: str) -> int:
+    """Length of the longest end of `s` that could be the start of `token` (a tag still arriving)."""
+    low = s.lower()
+    for n in range(min(len(token) - 1, len(s)), 0, -1):
+        if token.startswith(low[-n:]):
+            return n
+    return 0
 
 
 class SpeechStream:
@@ -29,21 +59,61 @@ class SpeechStream:
         self.truncated = False
         self.used = False                      # at least one sentence was queued
         self.text_spoken = ""                  # everything queued for speech (for echo checks)
+        self.mode = "start"                    # start -> say -> after (spoken line done) | plain (no tags)
+        self.raw = ""                          # text held while we find out whether a <say> tag opens it
+        self.tail = ""                         # inside <say>: text held in case it's the start of </say>
+        self.mood: str | None = None
         self._queue: asyncio.Queue = asyncio.Queue()
         self.player = asyncio.create_task(self._player())
 
     # ------------------------------------------------------------ input (called on the event loop)
     def feed(self, text: str) -> None:
-        self.buf += text
+        if self.mode == "after":
+            return                             # the rest of the reply is for the screen
+        if self.mode == "start":
+            self.raw += text
+            s = self.raw.lstrip()
+            if not s:
+                return
+            m = SAY_OPEN.match(s)
+            if m:
+                self.mode, self.mood, self.raw = "say", (m.group(1) or "").lower() or None, ""
+                text = s[m.end():]
+            elif s.startswith("<") and "<say".startswith(s[:4].lower()) and ">" not in s and len(s) < 40:
+                return                         # a <say …> tag is still arriving
+            else:
+                self.mode, text, self.raw = "plain", self.raw, ""
+        if self.mode == "say":
+            self.tail += text
+            i = self.tail.lower().find(SAY_CLOSE)
+            if i != -1:
+                self.buf += self.tail[:i]
+                self.tail = ""
+                self._drain(final=True)        # speak the whole spoken line now, last sentence included
+                self.mode = "after"
+                return
+            keep = _partial_suffix(self.tail, SAY_CLOSE)
+            self.buf += self.tail[:len(self.tail) - keep]
+            self.tail = self.tail[len(self.tail) - keep:]
+        else:
+            self.buf += text
         self._drain(final=False)
 
     def discard_unspoken(self) -> None:
-        """The model's text was pre-tool narration that's being withdrawn: drop what isn't spoken yet."""
-        self.buf = ""
+        """The model's text was pre-tool narration that's being withdrawn: drop what isn't spoken yet.
+        (A spoken "<say>Let me check.</say>" before a tool has already been said, which is what a person does.)"""
+        self.buf = self.raw = self.tail = ""
         self.in_code = False
+        self.mode = "start"                    # the next message may open with its own <say>
 
     def finish(self) -> None:
-        self._drain(final=True)
+        if self.mode == "start":
+            self.buf += self.raw               # short reply that never showed a tag
+        elif self.mode == "say":
+            self.buf += self.tail              # the model never closed </say>: say what it wrote
+        self.raw = self.tail = ""
+        if self.mode != "after":
+            self._drain(final=True)
         self._queue.put_nowait(None)
 
     def cancel(self) -> None:
@@ -96,7 +166,7 @@ class SpeechStream:
         self.used = True
         self.text_spoken += " " + text
         # Synthesis starts now, in parallel with whatever is playing; playback stays in order.
-        self._queue.put_nowait((asyncio.create_task(tts.synthesize_clean(text)), text))
+        self._queue.put_nowait((asyncio.create_task(tts.synthesize_clean(text, self.mood)), text))
 
     # ------------------------------------------------------------ output
     async def _player(self) -> None:

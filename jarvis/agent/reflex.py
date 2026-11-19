@@ -281,6 +281,98 @@ def decide(text: str) -> Decision | None:
     return best if best.confidence >= THRESHOLD else None
 
 
+def _say_number(s: str) -> tuple[str, bool]:
+    """A figure the way a person says it: '1.414213562' -> ('1.41', True = rounded)."""
+    try:
+        v = float(s.replace(",", ""))
+    except ValueError:
+        return s, False
+    if v.is_integer():
+        return f"{int(v):,}", False
+    r = round(v, 0 if abs(v) >= 100 else 1 if abs(v) >= 10 else 2)
+    out = f"{r:,.2f}".rstrip("0").rstrip(".") if not float(r).is_integer() else f"{int(r):,}"
+    return out, abs(r - v) > 1e-9
+
+
+def _clock(h: int, m: int) -> str:
+    return f"{(h % 12) or 12}:{m:02d} {'AM' if h < 12 else 'PM'}"
+
+
+_UNIT_WORDS = {"°C": "degrees Celsius", "°F": "degrees Fahrenheit", "K": "kelvin", "km/h": "kilometres an hour",
+               "mph": "miles an hour", "m/s": "metres a second"}
+
+
+def spoken_line(decision: Decision, results: list[str], display: str) -> tuple[str, str] | None:
+    """What JARVIS says out loud for an instant command, and in what mood: a person's answer, not the
+    screen text read out ("That's 360." rather than "15% of 2,400 = 360"). None = say the display as is."""
+    import random
+
+    first = results[0] if results else ""
+    if first.startswith(("ERROR", "Could not", "No window")):
+        return random.choice(["Hmm, that didn't work.", "Sorry, I couldn't do that.", "That one didn't go through."]), "apologetic"
+    it = decision.intent
+    if it == "calculate" and " = " in first:
+        val, rounded = _say_number(first.rsplit(" = ", 1)[1])
+        val = f"about {val}" if rounded else val
+        return random.choice([f"That's {val}.", f"That comes to {val}.", f"It's {val}."]), "neutral"
+    if it == "convert" and " = " in first:
+        num, _, unit = first.rsplit(" = ", 1)[1].partition(" ")
+        val, rounded = _say_number(num)
+        return f"That's {'about ' if rounded else ''}{val} {_UNIT_WORDS.get(unit, unit)}.", "neutral"
+    if it == "date_calc":
+        m = re.search(r": (\d+) days?.*?(ago)?\.$", first)
+        if m:
+            n, ago = int(m.group(1)), bool(m.group(2))
+            from ..tools.utility import _NAMED
+
+            end = decision.steps[0].args.get("end", "").strip().lower()
+            name = end.title() if end in _NAMED else "That"
+            if ago:
+                return f"{name} was {n} days ago.", "neutral"
+            w, d = divmod(n, 7)
+            weeks = f", {'just over ' if d else 'exactly '}{w} weeks" if w >= 2 else ""
+            return f"{name} is {n} day{'s' if n != 1 else ''} away{weeks}.", "cheerful" if end in _NAMED else "neutral"
+    if it == "weather":
+        m = re.match(r"(.*?): now ([\d.-]+)°C \(feels ([\d.-]+)°C\), ([^,]+),", first)
+        today = re.search(r"Today: [^,]+, ([\d.-]+)–([\d.-]+)°C, (\d+)% chance of rain", first)
+        if m:
+            city, t, feels, cond = m.group(1).split(",")[0], float(m.group(2)), float(m.group(3)), m.group(4)
+            said_cond = {"clear sky": "clear", "mainly clear": "mostly clear"}.get(cond, cond)
+            line = f"It's {round(t)} degrees and {said_cond} in {city} right now"
+            line += f", though it feels more like {round(feels)}." if abs(feels - t) >= 2 else "."
+            mood = "cheerful" if cond in ("clear sky", "mainly clear") and 15 <= t <= 32 else "calm"
+            if today:
+                hi, rain = round(float(today.group(2))), int(today.group(3))
+                line += f" Today tops out around {hi}, " + (
+                    "with no rain expected." if rain <= 10 else "with only a small chance of rain." if rain < 40
+                    else "and there's a fair chance of rain, so maybe take an umbrella." if rain < 70
+                    else "and rain's likely, so take an umbrella.")
+            return line, mood
+    if it == "notepad_write":
+        return random.choice(["Done, it's in Notepad.", "All set, it's open in Notepad.", "Got it, saved in Notepad."]), "neutral"
+    if it == "open_app" and (m := re.match(r"Opening (.+)\.$", display)):
+        return random.choice([f"Opening {m.group(1)}.", f"Here's {m.group(1)}.", f"{m.group(1)}, coming right up."]), "neutral"
+    if it == "time":
+        now = datetime.now()
+        return f"It's {_clock(now.hour, now.minute)}.", "neutral"
+    if it == "add_task":
+        return random.choice(["Got it, that's on your list.", "Done, I've added it to your to-dos."]), "neutral"
+    if it == "set_reminder" and (m := re.search(r"set for (\w+) (\d\d):(\d\d)", first)):
+        day = "" if m.group(1) == datetime.now().strftime("%A") else f" on {m.group(1)}"
+        return random.choice(["Sure", "Will do", "Okay"]) + f", I'll remind you{day} at {_clock(int(m.group(2)), int(m.group(3)))}.", "neutral"
+    return None
+
+
+def reply_text(decision: Decision, results: list[str]) -> str:
+    """The instant command's reply: a spoken line in <say> for the voice, the exact result for the screen."""
+    display = summarize(decision, results)
+    said = spoken_line(decision, results, display)
+    if not said or said[0] == display:
+        return display
+    say, mood = said
+    return f'<say mood="{mood}">{say}</say>\n{display}'
+
+
 def summarize(decision: Decision, results: list[str]) -> str:
     """Spoken reply for steps whose result is the useful part (status, tasks, reminders)."""
     if decision.reply:

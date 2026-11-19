@@ -88,9 +88,15 @@ sequenceDiagram
 | Keep talking after a reply | Conversation mode: it listens again for 7 s, no wake word needed. "That's all" ends it |
 | **"click Save"**, "what does this error say?", "fill the search box with…" | Screen understanding: JARVIS reads the window you're using and operates it |
 
-**Voice.** Replies are spoken sentence by sentence *while* the answer is still being written, so JARVIS starts
-talking about 3 s after you ask (it used to wait for the whole answer: 12-15 s). Code, tables and links are
-shown, not read out, and long answers end with "the rest is on screen".
+**Voice.** JARVIS *talks* to you instead of reading its screen text aloud. Every reply opens with what it
+would actually say, in its own words. That spoken line becomes the big headline, and the exact figures, lists
+and links appear below it, never read out. For example, you hear *"Good news, the EMI comes to about 15,900 a
+month"*, and the screen shows ₹15,899.87, the total and the interest. Each spoken line also carries a mood
+(cheerful, calm, serious, sympathetic, apologetic, excited, playful), which nudges the voice's pace and pitch.
+Instant answers get the same treatment: you hear *"It's 360."*, and the screen shows `15% of 2,400 = 360`.
+Speech still streams: it starts as soon as the spoken line is written, about 2-3 s after you ask.
+Under the hood the model wraps the spoken line in `<say mood="…">…</say>`. Only that part goes to the voice,
+and the tags never appear on screen.
 
 **Screen understanding.** JARVIS reads any app window through Windows UI Automation (the accessibility
 interface screen readers use): exact button, menu and field names, on this PC. Simple clicks ("click File")

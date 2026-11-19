@@ -23,7 +23,7 @@ from . import brain, presence
 from .agent.core import Agent
 from .voice import enroll as voice_enroll
 from .voice.mic import FRAME, PREROLL_FRAMES, mic
-from .voice.speech import SpeechStream
+from .voice.speech import SpeechStream, display_text, spoken_part
 from .voice.wake import WakeWord
 from .config import settings
 from .memory import store
@@ -281,8 +281,9 @@ class Hub:
         if not self.voice_reply:
             return
         gen = self.gen
+        text, mood = spoken_part(text)   # only what JARVIS would say out loud, never the screen detail
         self._last_said += " " + text
-        audio = await tts.speak(text)
+        audio = await tts.speak(text, mood)
         if not audio or gen != self.gen:
             return
         if self.clients and presence.window_visible():
@@ -323,7 +324,7 @@ class Hub:
         if gen != self.gen:            # stopped while working: say nothing more, don't keep listening
             await self.broadcast("state", await asyncio.to_thread(self.state))
             return
-        asyncio.create_task(asyncio.to_thread(_brain_after_reply, text, reply))
+        asyncio.create_task(asyncio.to_thread(_brain_after_reply, text, display_text(reply)))
         if stream is not None and stream.used:
             stream.finish()            # speak the last sentence(s); most of the reply is already playing
             try:

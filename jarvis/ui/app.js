@@ -11,9 +11,15 @@ const TOKEN = document.querySelector('meta[name="jarvis-token"]')?.content || ""
 const COLORS = { ok: "#ffffff", fail: "#ff453a", warn: "#ff9f0a", listen: "#ffffff" };
 
 /* ---------------------------------------------------------------- markdown (escaped first, so safe) */
+/** Replies open with <say>what JARVIS says out loud</say>; on screen the marker vanishes and the spoken line
+ *  becomes the opening paragraph. Also hides a tag that is still arriving mid-stream ("<sa"). */
+function unsay(t) {
+  return t.replace(/<say\b[^>]*>\s*/gi, "").replace(/\s*<\/say>[ \t]*\n?/i, "\n\n")
+    .replace(/<\/?say\b[^>]*>/gi, "").replace(/<\/?(?:s(?:a(?:y[^>]*)?)?)?$/i, "");
+}
 function md(src) {
   const blocks = [];
-  let s = esc(src).replace(/```(\w*)\n?([\s\S]*?)(```|$)/g, (_, _l, code) => { blocks.push(`<pre><code>${code.replace(/\n$/, "")}</code></pre>`); return `\u0000${blocks.length - 1}\u0000`; });
+  let s = esc(unsay(src)).replace(/```(\w*)\n?([\s\S]*?)(```|$)/g, (_, _l, code) => { blocks.push(`<pre><code>${code.replace(/\n$/, "")}</code></pre>`); return `\u0000${blocks.length - 1}\u0000`; });
   s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>")
        .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
@@ -48,12 +54,16 @@ function md(src) {
 }
 /** Plain spoken-style text for the headline: no markdown, no code, no URLs. */
 function plain(text) {
-  return text.replace(/```[\s\S]*?```/g, " ").replace(/`([^`]*)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+  return unsay(text).replace(/```[\s\S]*?```/g, " ").replace(/`([^`]*)`/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/https?:\/\/\S+/g, "").replace(/[*_#>|]+/g, "").replace(/\s+/g, " ").trim();
 }
 /** Split a reply into a spoken-style headline (first sentence) and the rest (shown formatted below). */
 function splitReply(text) {
-  const src = text.trim();
+  // What JARVIS says out loud is the headline, whole (it's 1-3 sentences); the screen detail sits below.
+  const said = text.match(/^\s*<say\b[^>]*>([\s\S]*?)(?:<\/say>|$)/i);
+  if (said && said[1].trim() && plain(said[1]).length <= 260)
+    return { head: plain(said[1]), rest: unsay(text.slice(said[0].length)).trim() };
+  const src = unsay(text).trim();
   const firstBlock = src.split(/\n\s*\n|\n(?=\s*(?:[-*•]|\d+[.)])\s)/)[0];      // stop before a list or new paragraph
   if (/^\s*(?:[-*•]|\d+[.)])\s|```/.test(firstBlock)) return { head: "", rest: src };  // starts with a list/code
   const sentence = firstBlock.match(/^[\s\S]{8,170}?[.!?](?=\s|$)/);          // first sentence, raw markdown
